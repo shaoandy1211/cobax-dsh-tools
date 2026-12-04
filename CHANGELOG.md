@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 (2026-12-04)
+
+- Limit concurrent supervisor tasks and provider runs independently. Persist FIFO waits, deadlines and task-specific reports across daemon restarts.
+- Show concurrent task count, active nodes and elapsed time in the dock.
+
 ## 0.6.0 (2026-12-04)
 
 - Execute nested chain, parallel and escalation tasks with two composite levels, up to eight leaf runs, per-node retries and deadlines, and a shared task budget.

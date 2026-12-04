@@ -83,12 +83,19 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function TaskLine({ task }) {
+    function TaskLine({ task, now }) {
+      const current = [];
+      function collect(n) {
+        if (n.children?.length) n.children.forEach(collect);
+        else if (['queued','running','review'].includes(n.status)) current.push(n.nodeId + ' ' + (n.role || n.agent || '') + ' ' + n.status);
+      }
+      if (task.tree) collect(task.tree);
       return h('details', {style:{padding:'2px 0'}},
         h('summary', {style:{cursor:'pointer'}},
           h('span', {style:{border,borderRadius:8,padding:'0 5px'}}, task.mode),
-          ' ', task.title, ' · ', task.settled + '/' + task.total, ' · ', task.status,
-          task.currentSteps.length ? ' · ' + T('step ', '步骤 ') + task.currentSteps.join(', ') : ''),
+          ' ', task.title, ' [',task.id,'] · ', task.settled + '/' + task.total, ' · ', task.status,
+          current.length ? ' · ' + current.join(', ') : task.currentSteps.length ? ' · ' + T('step ', '步骤 ') + task.currentSteps.join(', ') : '',
+          ' · ', elapsedFrom(Date.parse(task.admittedAt || task.startedAt),Date.parse(task.endedAt) || now)),
         task.children.map(render));
       function render(c) {
         return h('div', {key:c.nodeId || c.step,style:{paddingLeft:14,overflowWrap:'anywhere'}},
@@ -163,7 +170,8 @@ window.__ModuleLoader__.load({
             },
           }, runningCount ? T('running ', '运行中 ') + runningCount : T('idle', '空闲')),
           h(QuotaChips, { usage }),
-          h('span', { style:{fontSize:10,color:muted} }, 'Supervisor · ' + (error ? 'unknown' : list?.supervisor || '…')),
+          h('span', { style:{fontSize:10,color:muted} }, 'Supervisor · ' + (error ? 'unknown' : list?.supervisor || '…'),
+            list?.taskCounts && ' · ' + list.taskCounts.running + T(' concurrent tasks',' 个并发任务')),
           error ? h('span', { style: { fontSize: 10, color: '#f59e0b' } }, T('bridge offline', '桥接离线')) : null,
           h('span', {
             style: { marginLeft: 'auto', fontSize: 10, color: muted, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' },
@@ -179,7 +187,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { style: { fontSize: 10.5, color: muted, marginTop: 2 } },
                     T('This task is idle and no delegated agent is running.', '当前任务空闲，没有智能体在运行。'))
                 : h('div', { style: { marginTop: 2, maxHeight: 150, overflowY: 'auto' } },
-                    visibleTasks.map(task => h(TaskLine,{key:task.id,task})),
+                    visibleTasks.map(task => h(TaskLine,{key:task.id,task,now})),
                     leadRunning
                       ? h(AgentLine, {
                           color: COLORS.running,

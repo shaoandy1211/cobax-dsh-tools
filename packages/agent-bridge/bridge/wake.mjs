@@ -13,17 +13,17 @@ export function leadOrigin(exec) {
   return { wakeRequested: true, originSessionId: session?.id ?? null };
 }
 
-export async function deliverWake({ originSessionId, taskId, title, runId, runIds, failures, status, summary, file, startedAt, endedAt }) {
+export async function deliverWake({ originSessionId, taskId, title, runId, runIds, failures, status, summary, file, startedAt, endedAt, eventId }) {
   const elapsed = Math.max(0, Math.round((Date.parse(endedAt) - Date.parse(startedAt)) / 1000));
   const label = { completed: '完成', failed: '失败', blocked: '阻塞' }[status];
   const text = [
     `【协作桥】任务 ${line([taskId, title].filter(Boolean).join(' / '), 120)} 已${label}（run ${runId || runIds?.join(', ') || '未启动'}，耗时 ${elapsed} 秒）。`,
     '结果摘要：' + (line(summary, 240) || status),
-    ...(failures?.length ? ['失败节点：'+failures.map(f => f.nodeId+' '+line(f.summary,80)).join(' | ')] : []),
+    ...(failures ? ['失败节点：'+(failures.map(f => f.nodeId+' '+line(f.summary,80)).join(' | ') || '无')] : []),
     '结果文件：' + file.replace(/[\r\n]/g, ' '),
     '请立即收口/继续下一步。',
   ].join('\n');
-  const eventId = runId ? 'run:' + runId : 'task:' + taskId;
+  eventId ??= runId ? 'run:' + runId : 'task:' + taskId;
   const body = JSON.stringify({ sessionId: originSessionId || undefined, text, meta: { eventId, status } });
   let reason;
   for (let attempt = 1; attempt <= 3; attempt++) {

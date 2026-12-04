@@ -31,7 +31,7 @@ export function* nodes(tree) {
   yield tree;
   for (const child of tree.children) yield* nodes(child);
 }
-const open = n => ['pending','running'].includes(n.status);
+const open = n => n.status === 'pending' || active(n.status);
 function settle(n,status,summary) {
   n.status = status;
   n.durationMs = n.startedAt ? Math.max(0,Date.now()-n.startedAt) : 0;
@@ -183,6 +183,7 @@ export async function inspectGroup(t,{event,finish,paused,git,closing,signalTick
         }
       }
       if (r) {
+        n.status = r.status === 'queued' ? 'queued' : 'running';
         n.model = r.model || n.model;
         const observed = observe({spec:s,baseline:t.baseline,promptBytes:fs.statSync(r.promptFile).size},r,logView(r),git);
         if (r.stale || observed.reason) halt(r.stale ? 'stale' : observed.reason);

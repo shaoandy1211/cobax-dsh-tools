@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { append, runs, tasks, notices, acknowledged, ledger, logView } from './state.mjs';
-import { compact } from './supervisor-rules.mjs';
+import { append, runs, tasks, state, notices, acknowledged, ledger, logView } from './state.mjs';
+import { compact, exceeds, runCost } from './supervisor-rules.mjs';
 import { sessionKey, dataDir as DATA_DIR } from './paths.mjs';
 import { ensureSession, promptSession, cancelSession } from './sessions.mjs';
 
@@ -18,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.6.0';
+const version = '0.6.1';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -336,6 +336,87 @@ export function runTree({ includeFinishedHours = 24 } = {}) {
 }
 
 const running = new Map();
+const pools = new Map();
+function poolFor(agent) {
+  if (!pools.has(agent)) pools.set(agent,{used:0,waiting:new Map()});
+  return pools.get(agent);
+}
+function releaseSlot(agent) {
+  const pool = poolFor(agent);
+  pool.used--;
+  if (pool.used >= (scheduling.providerLimits[agent] ?? scheduling.maxProviderRuns)) return;
+  let first;
+  for (const waiter of pool.waiting.values()) {
+    if (!first || waiter.order < first.order) first = waiter;
+  }
+  first?.launch();
+}
+let scheduling;
+export function configureScheduling(config) { scheduling = config; }
+
+// Each provider owns its own FIFO. Acquiring a slot and recording dispatch are
+// synchronous, so competing RPCs cannot both claim the last slot.
+function scheduleRun(record, provider) {
+  const { id, agent } = record;
+  const pool = poolFor(agent);
+  const limit = scheduling.providerLimits[agent] ?? scheduling.maxProviderRuns;
+  const abort = new AbortController();
+  const {promise:done,resolve,reject} = Promise.withResolvers();
+  running.set(id,{abort,done});
+  let timer;
+  function dequeue() {
+    pool.waiting.delete(id);
+    clearTimeout(timer);
+    abort.signal.removeEventListener('abort',cancel);
+  }
+  function settle(work, acquired) {
+    work.finally(() => {
+      running.delete(id);
+      if (acquired) releaseSlot(agent);
+    }).then(resolve,reject);
+  }
+  function end(status,error) {
+    dequeue();
+    settle(finishRun(id,{status,error,queueWaitMs:Date.now()-Date.parse(record.queuedAt)}),false);
+  }
+  function cancel() { end('stopped','stopped while queued'); }
+  function launch() {
+    dequeue();
+    const wait = Date.now()-Date.parse(record.queuedAt);
+    pool.used++;
+    const work = async () => {
+      const rejectLaunch = (status,error) => finishRun(id,{status,error,queueWaitMs:wait});
+      if (Date.now() >= record.queueDeadline) return rejectLaunch('timeout','provider queue timeout');
+      const task = record.supervised ? tasks.get(record.taskId) : undefined;
+      if (task?.stopReason || task?.report) return rejectLaunch('stopped',task.stopReason || 'task closed');
+      const spent = {tokens:0,credits:0};
+      for (const attempt of task?.attemptIds || []) {
+        const r = runs.get(attempt);
+        if (!r) continue;
+        if (r.stale) return rejectLaunch('stopped','stale sibling');
+        if (task.spec.budget) {
+          const c = runCost(r,r.promptBytes ?? fs.statSync(r.promptFile).size,r.outputBytes || 0);
+          spent.tokens += c.tokens; spent.credits += c.credits;
+        }
+      }
+      if (exceeds(task?.spec.budget,null,spent)) return rejectLaunch('stopped','budget');
+      const prompt = fs.readFileSync(record.promptFile,'utf8');
+      return executeRun({...record,prompt},{abort,provider,timeoutMs:Math.max(1,record.executionDeadline-Date.now()),queueWaitMs:wait});
+    };
+    settle(work().catch(e => {
+      if (readRun(id).endedAt) throw e;
+      return finishRun(id,{status:'failed',error:compact(e.message),queueWaitMs:wait});
+    }),true);
+  }
+  if (pool.used < limit) launch();
+  else {
+    if (!record.providerQueued) writeRun(id,{providerQueued:true});
+    pool.waiting.set(id,{launch,order:record.queueOrder});
+    abort.signal.addEventListener('abort',cancel,{once:true});
+    timer = setTimeout(() => end('timeout','provider queue timeout'),Math.max(1,record.queueDeadline-Date.now()));
+  }
+  return done;
+}
 let terminalListener;
 export function onTerminal(listener) { terminalListener = listener; }
 
@@ -405,13 +486,13 @@ export async function startRun(spec, { runId, supervised = false, recordUnavaila
   beforeStart?.(record, Buffer.byteLength(spec.prompt));
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(record.promptFile, spec.prompt, 'utf8');
-  writeRun(id, record);
-
-  const abort = new AbortController();
   const timeoutMs = spec.timeoutMs ?? (runMode === 'async' ? Number(process.env.AGENT_BRIDGE_RUN_TIMEOUT_MS || 3600000) : 900000);
-  const done = executeRun({ ...record, prompt: spec.prompt }, { timeoutMs, abort, provider })
-    .finally(() => running.delete(id));
-  running.set(id, { abort, done });
+  const queued = Date.now();
+  Object.assign(record,{queuedAt:new Date(queued).toISOString(),promptBytes:Buffer.byteLength(spec.prompt),
+    queueOrder:(supervised && tasks.get(record.taskId)?.postCursor) || state.cursor+1,executionDeadline:queued+timeoutMs,
+    queueDeadline:queued+Math.min(scheduling.queueTimeoutMs,timeoutMs)});
+  writeRun(id, record);
+  const done = scheduleRun(record,provider);
   if (runMode === 'sync') return { runId: id, ...await done, record: readRun(id) };
   done.catch(e => console.error('[agent-bridge] run persistence failed:', e.code || e.name));
   return { runId:id, status:readRun(id).status, model, effort, estimatedCredits, record:readRun(id) };
@@ -484,9 +565,12 @@ export const drainingRuns = () => [...running.values()].map(live => live.done);
 
 export const recoveringWakes = new Set();
 export function recoverRuns() {
+  const queued = [];
   for (const r of runs.values()) {
     let recovery;
-    if (r.status === 'running' || r.status === 'queued') {
+    if (r.status === 'queued' && r.queueDeadline) {
+      queued.push(r);
+    } else if (r.status === 'running' || r.status === 'queued') {
       const alive = isProcessAlive(r.pid);
       recovery = finishRun(r.id, { status:'failed', stale:true, orphanPidAlive:alive,
         error:alive ? 'daemon restarted; live PID has no recoverable pipe' : 'daemon restarted; no live child confirmed' });
@@ -497,6 +581,31 @@ export function recoverRuns() {
       recoveringWakes.add(r.id);
       recovery.catch(e => console.error('[agent-bridge] recovery:',e.code || e.name)).finally(() => recoveringWakes.delete(r.id));
     }
+  }
+  // Keep unowned CLI processes within the provider cap until their PID exits.
+  const orphans = new Map();
+  for (const r of runs.values()) {
+    if (!r.stale || !r.orphanPidAlive || !isProcessAlive(r.pid)) continue;
+    poolFor(r.agent).used++;
+    orphans.set(r.id,r);
+  }
+  if (orphans.size) {
+    const timer = setInterval(() => {
+      for (const [id,r] of orphans) if (!isProcessAlive(r.pid)) {
+        orphans.delete(id);
+        writeRun(id,{orphanPidAlive:false});
+        releaseSlot(r.agent);
+      }
+      if (!orphans.size) clearInterval(timer);
+    },250);
+    timer.unref();
+  }
+  // Stable sort retains leaf reservation order within the same task.
+  for (const r of queued.sort((a,b) => a.queueOrder-b.queueOrder)) {
+    let work;
+    try { work = scheduleRun(r,resolveProvider(r.agent)); }
+    catch (e) { work = finishRun(r.id,{status:'failed',error:compact(e.message)}); }
+    work.catch(e => console.error('[agent-bridge] queue recovery:',e.code || e.name));
   }
 }
 
@@ -584,8 +693,8 @@ function cleanOutput(text) {
 }
 
 /** Execute one run and persist its output and terminal record. */
-async function executeRun(record, { timeoutMs, abort, provider }) {
-  writeRun(record.id, { status: 'running', workerPid: null });
+async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
+  writeRun(record.id, { status: 'running', startedAt:new Date().toISOString(), queueWaitMs, workerPid: null });
   const stopRequested = () => abort.signal.aborted;
   if (record.sessionKey) abort.signal.addEventListener('abort', () => {
     cancelSession(record.sessionKey, record.id).catch(() => {});

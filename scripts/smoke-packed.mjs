@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 // Pass the clean consumer directory after installing the release tarball.
@@ -85,7 +85,7 @@ try {
   assert.deepEqual(recentStats(history.reverse()), {
     count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
   });
-  assert.equal(core.version, '0.6.0');
+  assert.equal(core.version, '0.6.1');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -182,6 +182,9 @@ try {
     assert.equal(JSON.parse((await old('notifications','list')).stdout).filter(n=>n.runId==='old').length,1);
   } finally { await old('supervisor','stop'); await rm(legacy,{recursive:true,force:true}); }
   await smokeModes({home,core,sup,tool,cli,runCli:run,leadPost:spec=>tools.get('supervisor_post').execute(spec,lead)});
+  const concurrency = await exec(process.execPath,[fileURLToPath(new URL('./smoke-concurrency.mjs',import.meta.url)),pkg],
+    {windowsHide:true,timeout:60000});
+  console.log(concurrency.stdout.trim());
   console.log('PASS packed: direct parent',info.pid,'revived',revived.pid,'run',runId,'stale',interrupted.runId);
 
 } finally {

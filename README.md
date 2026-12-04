@@ -1,9 +1,9 @@
-# Agent 协作桥 · v0.6.0
+# Agent 协作桥 · v0.6.1
 
 把任务派给本机已配置的任意智能体，由常驻 Supervisor 监督执行，任务完成或阻塞时唤醒发单的 DSH 会话。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.0/cobax-dsh-agent-bridge-0.6.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.1/cobax-dsh-agent-bridge-0.6.1.tgz
 ```
 
 退出 Desktop 后执行命令，再重新打开。也可以在插件管理器中粘贴同一 tarball URL。首次运行、Windows 启动器、账号配置、升级与故障排查见[多机安装指南](docs/INSTALL.md)。
@@ -35,11 +35,21 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 
 chain、parallel 和 escalate 可再嵌套一层，整树最多启动 8 个叶子 run。展开 dock 任务行可查看各层节点。分数表示已收口的步骤数（含跳过）与总数；当前步骤可同时有多个。完整结果仍可按 run ID 读取。工具字段、预算与 wake 交付语义见[插件详情](packages/agent-bridge/docs/DETAIL.md)。
 
+## 并发配置
+
+默认最多同时执行 4 个顶层任务，每个 provider 同时执行 2 个 run。同一 provider 优先启动较早提交任务的就绪 run，同一任务内按入队顺序启动。可在 `~/.dsh-agent-bridge/config.json` 中配置，重启 daemon 生效。
+
+```json
+{"maxTasks":4,"maxProviderRuns":2,"providerLimits":{"kimi":1},"queueTimeoutMs":300000}
+```
+
+环境变量 `DSH_AGENT_BRIDGE_MAX_TASKS`、`DSH_AGENT_BRIDGE_MAX_PROVIDER_RUNS`、`DSH_AGENT_BRIDGE_QUEUE_TIMEOUT_MS` 分别覆盖同名含义的全局值。单个 provider 的显式上限优先。排队时间计入节点超时，任务报告列出等过槽位的 run ID 和等待时长。用 `task:<id>` 停止指定任务。
+
 ## 从源码验证
 
 ```sh
 npm pack ./packages/agent-bridge --ignore-scripts
-npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.6.0.tgz
+npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.6.1.tgz
 node scripts/smoke-packed.mjs ./consumer
 ```
 

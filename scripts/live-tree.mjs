@@ -6,6 +6,7 @@ import http from 'node:http';
 import {pathToFileURL} from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { liveConcurrency } from './live-concurrency.mjs';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(),'dsh-tree-060-'));
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'dsh-tree-job-'));
@@ -49,6 +50,14 @@ jobs['acceptance-first'] = exact;
 function flatten(n) {return [n,...n.children.flatMap(flatten)];}
 try {
   console.log('Evidence',home);
+  if (process.argv.includes('--concurrent')) {
+    await liveConcurrency({sup,readRun,received,base,acceptance:jobs.acceptance,home});
+  } else await regression();
+} finally {
+  await sup.stopSupervisor();
+  sink.close();
+}
+async function regression() {
   for (const [id,spec] of Object.entries(jobs)) {
     await sup.postTask({...base,...spec,id,title:id});
     let row;
@@ -108,7 +117,4 @@ try {
     assert.equal(sup.isProcessAlive(r.workerPid),false);
   }
   console.log('Verified stop',live.map(r=>r.id).join(' '));
-} finally {
-  await sup.stopSupervisor();
-  sink.close();
 }
