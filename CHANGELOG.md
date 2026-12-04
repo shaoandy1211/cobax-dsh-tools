@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 (2026-12-04)
+
+- Wake the originating DSH Lead turn when a delegated run or supervised task finishes. Retain the notification inbox when the Host is offline.
+
 ## 0.1.1 (2026-12-04)
 
 - Install the bridge, workers, Supervisor and delegation prompt in a single DSH bundle.

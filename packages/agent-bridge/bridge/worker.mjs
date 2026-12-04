@@ -3,6 +3,7 @@
 import { readRun, executeRun, finishRun } from './bridge.mjs';
 import fs from 'node:fs';
 
+process.env.DSH_AGENT_BRIDGE_WORKER = '1';
 const argv = process.argv.slice(2);
 const i = argv.indexOf('--run');
 if (i < 0) { console.error('usage: worker.mjs --run <runId>'); process.exit(2); }
@@ -30,7 +31,7 @@ try {
   const message = e?.stack || e?.message || String(e);
   console.error(message);
   try {
-    if (!readRun(runId).endedAt) finishRun(runId, { status: 'failed', error: message.slice(0, 2000) });
+    if (!readRun(runId).endedAt) await finishRun(runId, { status: 'failed', error: message.slice(0, 2000) });
   } catch { /* record may already be finalized */ }
   process.exit(1);
 }

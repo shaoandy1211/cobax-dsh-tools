@@ -56,7 +56,35 @@ try {
   for (let i = 0; i < 100 && workerAlive(); i++) await delay(50);
   assert.equal(workerAlive(), false, 'dispatching worker must exit while the daemon stays online');
   assert.equal((await run('supervisor', 'start')).pid, info.pid);
-  console.log('PASS: single plugin and delegation section, CLI status, async worker exited, daemon remained responsive');
+  const core = await import(pathToFileURL(path.join(pkg, 'bridge', 'bridge.mjs')));
+  assert.equal(core.version, '0.2.0');
+  assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
+  // No wake endpoint in this profile. Exercise the registered Lead dispatch
+  // and its durable fallback, including the two retry attempts.
+  process.env.KIMI_BIN = process.execPath;
+  const lead = { agent: { session: { id: 'smoke-lead', header: {} } } };
+  const direct = JSON.parse(await tools.get('agent_run').execute({
+    agent: 'kimi', prompt: '6 * 7', async: false,
+  }, lead)).record;
+  assert.equal(direct.originSessionId, 'smoke-lead');
+  assert.equal(direct.wake.state, 'queued');
+  assert.equal(direct.wake.attempts, 3);
+  assert.equal(core.listNotifications({ unreadOnly: true }).filter(n => n.runId === direct.id).length, 1);
+  assert.equal(core.ackNotifications(direct.id).acknowledged, 1);
+  const spec = { id: 'packed-gate', title: 'Gate regression', agent: 'kimi', prompt: '6 * 7',
+    cwd: home, maxRetries: 0, gate: { regex: '42' } };
+  await tools.get('supervisor_post').execute(spec, lead);
+  let taskWake;
+  for (let i = 0; i < 120 && !taskWake; i++) {
+    await delay(100);
+    const rows = (await readFile(path.join(home, 'supervisor', 'tasks.jsonl'), 'utf8')).trimEnd().split('\n').map(JSON.parse);
+    taskWake = rows.find(e => e.taskId === spec.id && e.type === 'wake');
+  }
+  assert.equal(taskWake?.patch.wake.state, 'queued');
+  const reports = await (await import(supervisor)).taskReport({});
+  assert.match(reports.reports.join('\n'), /packed-gate · done/);
+  assert.equal(core.listNotifications().filter(n => n.taskId === spec.id).length, 1);
+  console.log('PASS: installed tools, prompt, worker exit, daemon identity, gate, Lead origin, three wake attempts, inbox/ack');
 } finally {
   for (const dispose of disposers.reverse()) dispose();
   await run('supervisor', 'stop');

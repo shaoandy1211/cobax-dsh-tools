@@ -1,3 +1,4 @@
+import { deliverWake } from './wake.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -65,6 +66,9 @@ export const pause = () => call('pause');
 export const resume = () => call('resume');
 export async function peekSupervisor(method = 'ping') {
   try { return await request(readEndpoint(), method); } catch { return { online: false }; }
+}
+export async function signalTerminal(runId) {
+  try { await request(readEndpoint(), 'terminal', runId); } catch { /* offline or previous daemon */ }
 }
 export async function stopSupervisor() {
   let ep;
@@ -149,12 +153,22 @@ async function daemon() {
       unread.delete(signature);
     }
   }
+  async function wakeTask(t) {
+    if (t.wake || !(t.spec.wakeRequested || t.spec.originSessionId)) return;
+    let r;
+    if (t.runId) { try { r = readRun(t.runId); } catch { /* ledger is evidence */ } }
+    const wake = await deliverWake({ ...t.spec, runId: t.runId, taskId: t.spec.id,
+      status: t.status === 'done' ? 'completed' : ['failed','timeout','stopped'].includes(t.reason) ? 'failed' : 'blocked',
+      summary: t.summary || t.reason, file: r && fs.existsSync(r.resultFile) ? r.resultFile : ledger, startedAt: t.startedAt || t.endedAt, endedAt: t.endedAt });
+    event('wake', t.spec.id, { wake });
+  }
   function finish(t, status, reason, result = '') {
     const evidence = t.runId ? path.join(dataDir, 'runs', t.runId, status === 'done' ? 'result.md' : 'record.json') : ledger;
     const report = [t.spec.id + ' · ' + status + ' · ' + compact(result || t.lastEvidence || reason), 'Evidence ' + evidence,
       'Risk ' + (status === 'done' ? 'none observed' : reason) + ' · ' + (status === 'done' ? 'ack' : 'Review evidence before retry, revise or abandon')].join('\n');
-    event(status, t.spec.id, { status, reason, report, reportCursor: seq + 1, intent: null });
+    event(status, t.spec.id, { status, reason, report, summary: compact(result || t.lastEvidence || reason), endedAt: new Date().toISOString(), reportCursor: seq + 1, intent: null });
     notify(t);
+    return wakeTask(t);
   }
   function reserve(t, type, reason, baseline = t.baseline) {
     const intent = { id: randomUUID(), parent: t.runId, type, reason, previous:t.spent };
@@ -183,7 +197,7 @@ async function daemon() {
         await nudgeRun(i.parent, instruction, opts);
       } else await startRun({ mode:i.parent ? readRun(i.parent).mode : undefined, agent:s.agent, model:s.model, effort:s.effort, prompt:[s.prompt,
         s.allowedPaths && 'Allowed paths: ' + JSON.stringify(s.allowedPaths), s.planSteps && 'Plan: ' + JSON.stringify(s.planSteps)].filter(Boolean).join('\n'),
-        cwd:s.cwd, title:s.title,
+        cwd:s.cwd, title:s.title, taskId:s.id, wakeRequested:s.wakeRequested, originSessionId:s.originSessionId,
         timeoutMs:s.timeoutMs, parentId:i.parent }, opts);
     }
     const r = readRun(i.id);
@@ -216,7 +230,7 @@ async function daemon() {
     if (t.unavailable) event('available',id,{unavailable:false});
     if (observed.supervised && observed.status === 'queued' && !fs.existsSync(observed.promptFile + '.claimed')
         && Date.now() - Date.parse(observed.startedAt) > 10000) await launchSupervisedWorker(observed.id);
-    const { record:r, count } = checkWorker(observed, dead.get(id) || 0);
+    const { record:r, count } = await checkWorker(observed, dead.get(id) || 0);
     dead.set(id,count);
     if (t.stopReason) {
       if (active(r.status)) { stopRun(r.id); return; }
@@ -247,7 +261,7 @@ async function daemon() {
     if (active(r.status)) return;
     if (r.status !== 'completed') {
       if (['failed','timeout'].includes(r.status) && t.retries < (s.maxRetries ?? 1)) reserve(t,'retry',r.status);
-      else finish(t,'blocked',r.status,r.error);
+      else await finish(t,'blocked',r.status,r.error);
       return;
     }
     const result = fs.readFileSync(r.resultFile,'utf8');
@@ -261,14 +275,23 @@ async function daemon() {
       catch { pass = false; }
     }
     if (s.gate) event('gate',id,{gatePassed:pass});
-    if (pass) finish(t,'done','completed',result);
+    if (pass) await finish(t,'done','completed',result);
     else if (!t.nudges.includes('gate')) reserve(t,'nudge','gate');
-    else finish(t,'blocked','gate');
+    else await finish(t,'blocked','gate');
   }
-  function tick() {
+  const signalled = new Set();
+  function tick(only) {
     for (const [id,t] of tasks) {
-      if (closing || busy.has(id)) continue;
-      if (t.report) { notify(t); continue; }
+      if ((only && only !== id) || closing || busy.has(id)) continue;
+      if (t.report) {
+        notify(t);
+        if (!t.wake && (t.spec.wakeRequested || t.spec.originSessionId)) {
+          busy.add(id);
+          wakeTask(t).catch(e => console.warn('[agent-bridge] wake receipt unavailable:', e.code || e.name))
+            .finally(() => busy.delete(id));
+        }
+        continue;
+      }
       busy.add(id);
       inspect(t).catch(e => {
         const msg = compact(e.message);
@@ -279,8 +302,11 @@ async function daemon() {
         if (bound && active(bound.status)) {
           event('stop',id,{runId:bound.id,stopReason:msg,intent:null});
           stopRun(bound.id);
-        } else finish(t,'blocked',msg);
-      }).finally(() => busy.delete(id));
+        } else return finish(t,'blocked',msg);
+      }).finally(() => {
+        busy.delete(id);
+        if (signalled.delete(id)) tick(id);
+      });
     }
   }
   const key = randomUUID(), startedAt = new Date().toISOString();
@@ -289,12 +315,21 @@ async function daemon() {
     workState:t.report ? 'result_available' : t.intent?.parent ? 'recovering' : t.status === 'pending' && t.spec.deps?.length ? 'waiting_for_children' : 'working' });
   function handle(method,args) {
     switch (method) {
+      case 'terminal': {
+        const t = [...tasks.values()].find(t => !t.report && (t.runId === args || t.intent?.id === args));
+        if (t) {
+          if (busy.has(t.spec.id)) signalled.add(t.spec.id);
+          else setImmediate(() => tick(t.spec.id));
+        }
+        return { ok:true };
+      }
       case 'ping': return info();
       case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
       case 'post': {
         if (tasks.has(args?.id)) return view(tasks.get(args.id));
         validate(args,tasks);
-        event('post',args.id,{spec:args,status:'pending'});
+        event('post',args.id,{spec:args,status:'pending',startedAt:new Date().toISOString()});
+        setImmediate(() => tick(args.id));
         return view(tasks.get(args.id));
       }
       case 'progress': {

@@ -1,28 +1,38 @@
 # Agent 协作桥
 
-在 DSH 对话中把任务派给本机的 Codex、Kimi 或 Copilot，由常驻 Supervisor 跟踪长任务、纠正偏离并收集结果。v0.1.1 将派单工具、运行面板、CLI、worker、Supervisor 和系统提示词策略装入同一个插件。
+在 DSH 对话中把任务派给本机的 Codex、Kimi 或 Copilot，由常驻 Supervisor 跟踪长任务、纠正偏离并收集结果。v0.2.0 在任务结束时自动唤醒派单的 Lead 会话。
 
-## 安装 v0.1.1
+## 安装 v0.2.0
 
 在 DSH 插件页点 **添加** → 粘贴下方 tarball URL → **安装**。DSH 自动安装依赖并选择 bundle，无需手动运行 pnpm。插件没有必需的第三方 npm 运行时依赖。使用前请先安装并登录至少一个代理 CLI。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz
 ```
 
 也可以让 DSH 调用 `plugin_manager`，每次提交一个 tarball：
 
 ```json
-{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz","enabled":true}
+{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz","enabled":true}
 ```
 
-使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.1.1`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
+使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.2.0`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz
 ```
 
 安装后可在对话中说：“用 Codex 概括当前目录的 README，限三条，不改文件，完成后把结果发给我。” 用 `agent_run` 获取运行 ID，用 `agent_wait` 读取结果。长任务可用 `supervisor_post` 提交。[完整工具与首次使用指引](packages/agent-bridge/docs/DETAIL.md)
+
+## 完成即唤醒
+
+Lead 通过 `agent_run` 异步派单或 `supervisor_post` 发单后可以结束当前回合。直接 run 到达终态、受监管任务通过验收或最终阻塞时，协作桥向原会话发送 run ID、结果摘要和文件路径。空闲会话立即开新回合，忙碌会话排入下一回合。用 `agent_inbox` 或 `supervisor_report` 收集并确认结果。
+
+Host 在 `127.0.0.1` 随机端口提供 `POST /wake`。同一用户的 Host 与 daemon 共用私有数据目录。并行运行多个 profile 时应分别设置 `DSH_AGENT_BRIDGE_HOME`。发现文件 `wake.endpoint` 含端口、随机 Bearer token、PID 和启动时间，请勿分享。桌面端自己的 launch token 只通过 IPC 传递，不落盘。
+
+Host 使用 session v4 的专属消息来源 `dsh-agent-bridge`。请求包含 `text`、可选 `sessionId` 和可选 `meta.eventId`。成功返回 `{ok:true,sessionId}`。派发记录中的 `wakeRequested` 和 `originSessionId` 标记来源。缺少会话 ID 时，在已加载的非子智能体会话中按最后事件时间选择，空会话使用创建时间，同分按会话 ID 排序。指定的冷会话由 Host 恢复。
+
+Supervisor 的内部重试和纠偏由任务统一收口。独立 CLI/MCP 派单默认只入队。run record 或任务账本中的 `wake` 记载状态和尝试次数。关闭 DSH、缺少宿主服务或持久化确认失败时，首次请求加两次重试后保留通知队列。Host 在注入前持久化事件占位，重复请求复用回执。注入过程中崩溃的未确认事件留给收件箱处理。
 
 ## 升级与卸载
 

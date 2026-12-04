@@ -9,6 +9,8 @@
  * The standalone `dsh-agent-bridge` module owns channel discovery, model
  * catalogs, run records, the run tree and quota reads.
  */
+import { startWakeHost } from './bridge/wake-host.mjs'
+import { leadOrigin } from './bridge/wake.mjs'
 import http from 'node:http'
 import fs from 'node:fs'
 import { POLICY } from './bridge/delegation-policy.mjs'
@@ -135,6 +137,12 @@ export function apply(ctx, config) {
     text: POLICY,
   }), 'delegation-policy: section')
 
+  // Nest the service dependency so lightweight profiles keep all bridge tools.
+  if (ctx.inject) ctx.inject(['agents', 'sessions', 'sessionController'], wakeCtx => {
+    wakeCtx.effect(() => startWakeHost(wakeCtx), 'agent-bridge: wake')
+  })
+  if (!ctx.get?.('sessionController')) console.warn('[agent-bridge] wake waiting for Host session services')
+
   const bridgePath = config?.bridgePath ?? DEFAULT_BRIDGE
   const usageModule = config?.usageModule ?? DEFAULT_USAGE
   const port = Number(config?.port ?? 39520)
@@ -169,8 +177,9 @@ export function apply(ctx, config) {
   ]) {
     disposers.push(ctx.tools.register(textTool('supervisor_' + name,
       description + ' Lead 每回合优先用 report 的增量，不要 tail 轮询。',
-      {type:'object',properties:fields,required}, async (args) => {
-        const reply = await run(await loadSupervisor(), args ?? {})
+      {type:'object',properties:fields,required}, async (args, exec) => {
+        const spec = name === 'post' ? { ...args, ...leadOrigin(exec) } : args ?? {}
+        const reply = await run(await loadSupervisor(), spec)
         if (name === 'report') return ['cursor=' + reply.cursor + ' more=' + reply.more, ...reply.reports].join('\n')
         return JSON.stringify(reply)
       }, {concurrencySafe:['status','progress','report'].includes(name)})))
@@ -216,10 +225,10 @@ export function apply(ctx, config) {
         title: { type: 'string', description: 'Short human title for the run tree.' },
       },
     },
-    async (args) => {
+    async (args, exec) => {
       const bridge = await loadBridge()
       const { async = true, ...rest } = args ?? {}
-      const started = await bridge.startRun({ ...rest, runMode: async ? 'async' : 'sync' })
+      const started = await bridge.startRun({ ...rest, ...leadOrigin(exec), runMode: async ? 'async' : 'sync' })
       if (async) return json(started)
       return json({
         runId: started.runId,
@@ -348,6 +357,7 @@ export function apply(ctx, config) {
         effort: record.effort ?? undefined,
         cwd: record.cwd ?? undefined,
         title: args?.title ?? record.title ?? undefined,
+        wakeRequested: record.wakeRequested, originSessionId: record.originSessionId,
         parentId: record.parentId ?? undefined,
         prompt,
         runMode: 'async',

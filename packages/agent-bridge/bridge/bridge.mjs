@@ -11,6 +11,7 @@
  *   results return to the delegator, a run tree backs an Aerial-style view.
  */
 import { spawn } from 'node:child_process';
+import { deliverWake } from './wake.mjs';
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -181,7 +182,7 @@ export async function discoverCopilotModels({ timeoutMs = 45000 } = {}) {
     const init = await client.request('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
-      clientInfo: { name: 'dsh-agent-bridge', version: '0.1.0' },
+      clientInfo: { name: 'dsh-agent-bridge', version },
     }, timeoutMs);
     if (init.__timeout || init.__closed || init.error) throw new Error('copilot ACP initialize failed: ' + JSON.stringify(init).slice(0, 300));
     const session = await client.request('session/new', { cwd: DATA_DIR, mcpServers: [] }, timeoutMs);
@@ -363,6 +364,8 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
 
   const record = {
     id,
+    ...(spec.wakeRequested || spec.originSessionId ? { wakeRequested: true, originSessionId: spec.originSessionId || null } : {}),
+    ...(spec.taskId ? { taskId: spec.taskId } : {}),
     ...(supervised ? { supervised: true } : {}),
     parentId: spec.parentId || null,
     depth: Number(spec.depth ?? 0),
@@ -416,7 +419,7 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
     writeRun(id, { pid: child.pid, workerPid: child.pid, status: 'running' });
     await new Promise((resolve, reject) => child.send('start', e => e ? reject(e) : resolve()));
   } catch (e) {
-    const record = finishRun(id, { status: 'failed', error: e.message });
+    const record = await finishRun(id, { status: 'failed', error: e.message });
     return { runId: id, ...record, record };
   } finally {
     if (child.connected) child.disconnect();
@@ -425,11 +428,11 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
   return { runId: id, status: 'running', model, effort, estimatedCredits, record: readRun(id) };
 }
 
-export function checkWorker(record, deadChecks) {
+export async function checkWorker(record, deadChecks) {
   const missing = record.status === 'running' && record.pid && !isProcessAlive(record.pid);
   const abandoned = record.status === 'queued' && !record.pid && Date.now() - Date.parse(record.startedAt) > 30_000;
   const count = missing || abandoned ? deadChecks + 1 : 0;
-  if (count >= 3) record = writeRun(record.id, { status: 'failed', endedAt: new Date().toISOString(), error: 'stale worker: three failed liveness checks' });
+  if (count >= 3) record = await finishRun(record.id, { status: 'failed', endedAt: new Date().toISOString(), error: 'stale worker: three failed liveness checks' });
   return { record, count };
 }
 
@@ -438,7 +441,7 @@ export async function waitRun(id, { timeoutMs = 300000, pollMs = 800 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let deadChecks = 0;
   for (;;) {
-    const { record, count } = checkWorker(readRun(id), deadChecks);
+    const { record, count } = await checkWorker(readRun(id), deadChecks);
     deadChecks = count;
     if (record.status !== 'running' && record.status !== 'queued') return record;
     if (Date.now() >= deadline) return { ...record, timedOut: true };
@@ -449,7 +452,7 @@ export async function waitRun(id, { timeoutMs = 300000, pollMs = 800 } = {}) {
 export function stopRun(id) {
   const record = readRun(id);
   if (!['running', 'queued'].includes(record.status)) return { ...record, stopped: false, reason: 'not running' };
-  if (record.stopFile && (record.supervised || record.sessionKey || !record.workerPid)) {
+  if (record.stopFile && (record.supervised || record.wakeRequested || record.sessionKey || !record.workerPid)) {
     fs.writeFileSync(record.stopFile, '');
     return { ...record, stopRequested: true };
   }
@@ -505,13 +508,24 @@ export function ackNotifications(id) {
   return { acknowledged: ids.length };
 }
 
-export function finishRun(id, patch, result = '') {
+export async function finishRun(id, patch, result = '') {
   const at = new Date().toISOString();
   const { agent, title, supervised } = readRun(id);
   const resultChars = result.length;
   // waitRun consumers can poll the inbox as soon as they see the terminal record.
   if (!supervised) appendNotice({ at, runId: id, agent, title, status: patch.status, resultChars, preview: (result || patch.error || '').slice(0, 240) });
-  return writeRun(id, { ...patch, endedAt: at, resultChars });
+  const r = writeRun(id, { ...patch, endedAt: at, resultChars });
+  if (supervised) {
+    // Notify the existing daemon as soon as the record is visible. Its periodic
+    // recovery scan still handles missed signals and old workers.
+    const { signalTerminal } = await import('./supervisor.mjs');
+    await signalTerminal(id);
+  } else if (r.wakeRequested || r.originSessionId) {
+    const wake = await deliverWake({ ...r, runId: id, file: fs.existsSync(r.resultFile) ? r.resultFile : path.join(runDir(id), 'record.json'),
+      status: r.status === 'completed' ? 'completed' : 'failed', summary: result || r.error });
+    return writeRun(id, { wake });
+  }
+  return r;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,7 +680,7 @@ export async function executeRun(record, { timeoutMs = 900000 } = {}) {
     await new Promise((resolve) => { stream.end(resolve) });
   }
   fs.writeFileSync(record.resultFile, result, 'utf8');
-  const finished = finishRun(record.id, { ...patch, outputBytes, lastOutputAt }, result);
+  const finished = await finishRun(record.id, { ...patch, outputBytes, lastOutputAt }, result);
   return turnResult ? { ...finished, ...turnResult } : finished;
 }
 
@@ -742,7 +756,7 @@ export async function codexUsage({ timeoutMs = 45000 } = {}) {
     (async () => {
       try {
         const init = await request('initialize', {
-          clientInfo: { name: 'dsh-agent-bridge', title: 'DSH Agent Bridge', version: '0.1.0' },
+          clientInfo: { name: 'dsh-agent-bridge', title: 'DSH Agent Bridge', version },
           capabilities: { experimentalApi: false, requestAttestation: false },
         });
         if (init.error) return finish({ available: false, reason: 'initialize: ' + init.error.message });
@@ -870,7 +884,7 @@ async function callTool(name, args = {}) {
       return accountUsage();
     case 'agent_run': {
       const { async = true, ...rest } = args;
-      const result = await startRun({ ...rest, runMode: async ? 'async' : 'sync' });
+      const result = await startRun({ ...rest, wakeRequested: false, originSessionId: null, runMode: async ? 'async' : 'sync' });
       return result;
     }
     case 'agent_status':
@@ -900,7 +914,7 @@ export function runMcpServer() {
         result = {
           protocolVersion: params?.protocolVersion ?? '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'dsh-agent-bridge', version: '0.1.0' },
+          serverInfo: { name: 'dsh-agent-bridge', version },
         };
       } else if (method === 'tools/list') {
         result = { tools: MCP_TOOLS };
@@ -921,4 +935,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.1.0';
+export const version = '0.2.0';
