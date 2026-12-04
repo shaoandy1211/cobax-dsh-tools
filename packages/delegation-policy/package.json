@@ -1,0 +1,36 @@
+{
+  "name": "@cobax/dsh-plugin-delegation-policy",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Injects a hard delegation policy into every system prompt: metered Lead tokens must be saved by delegating bulk work to subscription-backed agents.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shaoandy1211/cobax-dsh-tools.git",
+    "directory": "packages/delegation-policy"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "name": "@cobax/dsh-agent-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Delegate tasks to Copilot, Codex, Kimi and OpenCode agents, watch the run tree under the composer, and read remaining quota.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "bridge/*.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shaoandy1211/cobax-dsh-tools.git",
+    "directory": "packages/agent-bridge"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "dsh-agent-bridge": "bridge/cli.mjs"
+  },
+  "peerDependencies": {
+    "react": "*"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  }
+}

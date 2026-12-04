@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "委派策略",
+    "description": "给主控 Agent 的常驻系统提示词：能派给 Codex/Kimi/Copilot 订阅通道的活就不要自己干，节省按 token 计费的主控开销。",
+    "detail": "docs/DETAIL.md"
+  }
+}

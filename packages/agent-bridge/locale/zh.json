@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "智能体协作桥",
+    "description": "一个插件搞定：派单给 Copilot/Codex/Kimi/OpenCode、输入框下方鸟瞰哪个智能体在跑什么任务、查询各通道剩余额度。",
+    "detail": "docs/DETAIL.md"
+  }
+}

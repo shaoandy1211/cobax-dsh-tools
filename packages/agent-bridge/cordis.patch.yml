@@ -1,0 +1,5 @@
+- insert:
+    - id: agent-bridge
+      name: '@cobax/dsh-agent-bridge'
+      config:
+        port: 39520

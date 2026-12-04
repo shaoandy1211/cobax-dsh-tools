@@ -1,0 +1,11 @@
+# Local source checkouts, account snapshots and development notes
+/agent-bridge/
+/plugin-agent-bridge/
+/plugin-delegation-policy/
+/dist/
+/.verify/
+node_modules/
+*.tgz
+*.log
+.env
+.env.*

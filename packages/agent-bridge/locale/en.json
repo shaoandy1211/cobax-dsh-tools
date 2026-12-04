@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agent bridge",
+    "description": "One plugin: delegate tasks to Copilot, Codex, Kimi and OpenCode, see who is running what under the composer, and read the remaining quota of every channel.",
+    "detail": "docs/DETAIL.md"
+  }
+}
