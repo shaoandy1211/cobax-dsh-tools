@@ -15,7 +15,7 @@ export async function smokeModes({home,core,sup,tool,leadPost,cli,runCli}) {
   await writeFile(script,`const send = data => console.log(JSON.stringify({jsonrpc:'2.0',...data}));
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id,method,params} = JSON.parse(line);
-  if(method==='initialize') return send({id,result:{protocolVersion:1}});
+  if(method==='initialize' && process.env.NATIVE_TOKEN==='fixture-value') return send({id,result:{protocolVersion:1}});
   if(method==='session/new') return send({id,result:{sessionId:'s'}});
   if(method==='session/set_model') return send({id,result:{}});
   if(method==='session/prompt') {
@@ -23,7 +23,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     send({id,result:{stopReason:'end_turn',usage:{totalTokens:6}}});
   }
 });`);
-  providers.push({id:'native',type:'dsh-native',command:process.execPath,args:[script],model:'fixture'});
+  providers.push({id:'native',type:'dsh-native',command:process.execPath,args:[script],model:'fixture',
+    apiKeyEnv:'NATIVE_TOKEN',env:{NATIVE_TOKEN:'${DSH_BRIDGE_FIXTURE}'}});
   await writeFile(file,JSON.stringify({providers}));
   const prefs={prefer:['offline'],budget:'low',avoid:['fixture-cli']};
   await writeFile(path.join(home,'preferences.json'),JSON.stringify(prefs));
@@ -76,6 +77,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const exhausted=await post('exhaust',{mode:'escalate',targets:[fixture,fixture],gate:{regex:'never emitted'}});
   assert.equal(exhausted.status,'blocked');
   assert.deepEqual(exhausted.children.map(c=>c.gatePassed),[false,false]);
+  const gated = {...base,id:'dock-review',mode:'parallel',targets:[fixture],
+    gate:{cmd:'"'+process.execPath+'" -e "setTimeout(()=>{},750)"'}};
+  await sup.postTask(gated);
+  let reviewing;
+  for(let i=0;i<120;i++) {
+    const row=(await sup.taskProgress(gated.id)).tasks[0];
+    if(row.children[0].status==='review') { reviewing=row; break; }
+    await delay(30);
+  }
+  assert.deepEqual(reviewing?.currentSteps,[1]);
+  assert.equal(reviewing.settled,0);
+  assert.equal((await post(gated.id,gated)).status,'done');
   const rows=(await readFile(path.join(home,'state.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
   const report=rows.find(e=>e.taskId==='two-step' && e.type==='report').patch;
   assert.ok(report.report.includes(a.id) && report.report.includes(b.id));

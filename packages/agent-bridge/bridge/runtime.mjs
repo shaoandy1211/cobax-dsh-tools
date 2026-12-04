@@ -1,4 +1,4 @@
-import { registry, resolveProvider, cliInvocation, recentStats, preferences } from './providers.mjs';
+import { registry, resolveProvider, cliInvocation, recentStats, preferences, protectOutput } from './providers.mjs';
 import { chatCompletion, jsonlOutput } from './generic.mjs';
 import { runNative } from './native.mjs';
 import { spawn } from 'node:child_process';
@@ -18,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.5.0';
+const version = '0.5.1';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -470,7 +470,7 @@ export async function finishRun(id, patch, result = '') {
   const { agent, title, supervised } = readRun(id);
   const resultChars = result.length;
   const notice = { at, runId:id, agent, title, status:patch.status, resultChars, preview:(result || patch.error || '').slice(0,240) };
-  const r = writeRun(id, { ...patch, endedAt:at, resultChars }, supervised ? {} : { notice });
+  const r = writeRun(id, { ...patch, endedAt:at, resultChars, resultSummary:compact(result || patch.error) }, supervised ? {} : { notice });
   terminalListener?.(id);
   if (!supervised && r.wakeRequested) return wakeRun(r, result);
   return r;
@@ -591,7 +591,9 @@ async function executeRun(record, { timeoutMs, abort, provider }) {
     cancelSession(record.sessionKey, record.id).catch(() => {});
   }, { once:true });
   let outputBytes = 0, lastOutputAt = null, streamError;
-  function streamText(text) {
+  const protection = protectOutput(provider,persistOutput);
+  const streamText = protection.feed;
+  function persistOutput(text) {
     if (streamError) return;
     try {
       fs.appendFileSync(record.outputFile, text);
@@ -656,6 +658,13 @@ async function executeRun(record, { timeoutMs, abort, provider }) {
     const timedOut = e.code === 'ETIMEDOUT';
     patch = { status: timedOut ? 'timeout' : 'failed', timedOut, error: e.message };
   }
+  protection.flush();
+  result = protection.mask(result);
+  if (patch.error) {
+    patch.error = protection.mask(patch.error);
+    if (provider.type === 'dsh-native') patch.error = compact(patch.error);
+  }
+  if (patch.usage) patch.usage = JSON.parse(JSON.stringify(patch.usage, (_,v) => typeof v === 'string' ? protection.mask(v) : v));
   try { fs.writeFileSync(record.resultFile, result, 'utf8'); } catch (e) { streamError ??= e; }
   if (streamError) patch = { status:'failed', error:'run storage: ' + streamError.message };
   const finished = await finishRun(record.id, { ...patch, outputBytes, lastOutputAt }, result);

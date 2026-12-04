@@ -1,0 +1,28 @@
+{
+  "providers": [
+    {
+      "id": "dsh-native",
+      "type": "dsh-native",
+      "command": "dsh",
+      "profile": "acp",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "env": { "DEEPSEEK_API_KEY": "${DEEPSEEK_API_KEY}" }
+    },
+    {
+      "id": "claude-code",
+      "type": "generic-cli",
+      "command": "claude",
+      "args": ["-p", "--", "{prompt}"],
+      "output": "text"
+    },
+    {
+      "id": "local-http",
+      "type": "generic-http",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "protocol": "openai-chat",
+      "models": ["local-model"],
+      "apiKeyEnv": "SERVICE_TOKEN",
+      "env": { "SERVICE_TOKEN": "${LOCAL_MODEL_KEY}" }
+    }
+  ]
+}

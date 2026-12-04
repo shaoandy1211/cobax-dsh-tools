@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent 协作桥",
-    "description": "把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。",
+    "description": "向本机智能体派单，在 Aerial 查看四种执行模式的步骤、进度和结果，由常驻 Supervisor 在任务收口时唤醒原会话。",
     "detail": "docs/DETAIL.md"
   }
 }

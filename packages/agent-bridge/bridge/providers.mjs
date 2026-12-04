@@ -54,33 +54,28 @@ function configured(p, map) {
   }
   const missing = [];
   let invocation;
-  const env = Object.create(null);
+  if (p.apiKeyEnv !== undefined && (typeof p.apiKeyEnv !== 'string' || !variable.test(p.apiKeyEnv))) fail('apiKeyEnv');
+  if (p.env !== undefined && !object(p.env)) fail('env');
+  for (const [name,template] of Object.entries(p.env || {})) {
+    if (!variable.test(name) || typeof template !== 'string') fail('env');
+    if ((name === p.apiKeyEnv || credentialName(name)) && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(template)) fail('credential env reference');
+    for (const [,source] of template.matchAll(envReference)) if (!process.env[source]) missing.push(source);
+  }
+  if (p.apiKeyEnv && !Object.hasOwn(p.env || {},p.apiKeyEnv) && !process.env[p.apiKeyEnv]) missing.push(p.apiKeyEnv);
   if (http) {
     let url;
     try { url = new URL(p.baseUrl); } catch { fail('baseUrl'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) fail('baseUrl');
     if (p.protocol !== 'openai-chat') fail('protocol');
-    if (p.apiKeyEnv !== undefined) {
-      if (typeof p.apiKeyEnv !== 'string' || !variable.test(p.apiKeyEnv)) fail('apiKeyEnv');
-      if (!process.env[p.apiKeyEnv]) missing.push(p.apiKeyEnv);
-    }
   } else {
     if (native && p.command === undefined) p = {...p,command:'dsh'};
     if (typeof p.command !== 'string' || !p.command.trim() ||
         (!path.isAbsolute(p.command) && /[\\/]/.test(p.command))) fail('command');
     if (!strings(p.args ?? []) || !['text','jsonl'].includes(p.output ?? 'text')) fail('args/output');
-    if (p.env !== undefined && !object(p.env)) fail('env');
-    for (const [k,v] of Object.entries(p.env || {})) {
-      if (!variable.test(k) || typeof v !== 'string') fail('env');
-      env[k] = v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => {
-        if (!process.env[name]) missing.push(name);
-        return process.env[name] || '';
-      });
-    }
     invocation = executable(p.command);
     if (!invocation) missing.push('command');
   }
-  return { ...p, models, env, invocation, capabilities, available:!missing.length,
+  return { ...p, models, invocation, capabilities, available:!missing.length,
     reason:missing.length ? 'missing: ' + [...new Set(missing)].join(', ') : null };
 }
 
@@ -139,9 +134,47 @@ export function resolveProvider(id) {
   return provider;
 }
 
+const envReference = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const credentialName = name => /(?:api[_-]?key|token|password|secret)$/i.test(name);
+
+// Resolve in the transport only. The registry keeps the original references.
+export function transportEnv(p) {
+  return Object.fromEntries(Object.entries(p.env || {}).map(([name,template]) =>
+    [name,template.replace(envReference, (_,source) => process.env[source] || '')]));
+}
+
+// Hold back a possible partial credential when the transport splits a chunk.
+export function protectOutput(p, write) {
+  const refs = new Set();
+  if (p.apiKeyEnv && !Object.hasOwn(p.env || {},p.apiKeyEnv)) refs.add(p.apiKeyEnv);
+  for (const [name,template] of Object.entries(p.env || {})) {
+    for (const [,source] of template.matchAll(envReference)) {
+      if (name === p.apiKeyEnv || credentialName(name) || credentialName(source)) refs.add(source);
+    }
+  }
+  const values = [...refs].map(ref => process.env[ref]).filter(Boolean).sort((a,b) => b.length-a.length);
+  const mask = text => values.reduce((out,value) => out.replaceAll(value,'<REDACTED>'),text);
+  let pending = '';
+  function feed(chunk, final = false) {
+    const data = pending + chunk;
+    let safe = '', i = 0;
+    while (i < data.length && values.length) {
+      const start = data[i];
+      const candidates = values.filter(value => value[0] === start);
+      if (!final && candidates.some(value => value.length > data.length-i && value.startsWith(data.slice(i)))) break;
+      const match = candidates.find(value => data.startsWith(value,i));
+      if (match) { safe += '<REDACTED>'; i += match.length; }
+      else safe += data[i++];
+    }
+    pending = values.length ? data.slice(i) : '';
+    if (safe || !values.length && data) write(values.length ? safe : data);
+  }
+  return {feed,mask,flush:() => feed('',true)};
+}
+
 export function cliInvocation(p, spec) {
   const args = (p.args ?? []).map(a => a.replace(/\{(prompt|model|effort|cwd)\}/g, (_, k) => spec[k] ?? ''));
-  return { command:p.invocation.command, args:[...p.invocation.prefix, ...args], env:p.env };
+  return { command:p.invocation.command, args:[...p.invocation.prefix, ...args], env:transportEnv(p) };
 }
 
 export function recentStats(rows) {

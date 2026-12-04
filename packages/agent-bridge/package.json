@@ -1,6 +1,6 @@
 {
   "name": "@cobax/dsh-agent-bridge",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "description": "Delegate to configured CLI or HTTP agents, supervise long tasks, correct drift and collect results in DSH.",
   "exports": {
@@ -15,6 +15,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
+    "providers.example.json",
     "icon.svg",
     "bridge/*.mjs"
   ],

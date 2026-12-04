@@ -1,64 +1,46 @@
-# Agent 协作桥
+# Agent 协作桥 · v0.5.1
 
-把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 接入方式见[配置示例](packages/agent-bridge/docs/DETAIL.md#如何接入一个新智能体)。
-
-## 安装 v0.5.0
-
-Leader 可用 `agent_models` 查看人工填写的模型能力、成本和用户偏好，通过 `supervisor_post` 指定单次执行、串行传递、并行比较或逐档验收。配置及完整任务示例见[协作桥使用说明](packages/agent-bridge/docs/DETAIL.md#四种执行模式)。
-
-在 DSH 插件页点 **添加** → 粘贴下方 tarball URL → **安装**。DSH 自动安装依赖并选择 bundle，无需手动运行 pnpm。插件没有必需的第三方 npm 运行时依赖。使用前请先安装并登录至少一个代理 CLI。
-
-```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
-```
-
-也可以让 DSH 调用 `plugin_manager`，每次提交一个 tarball：
-
-```json
-{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz","enabled":true}
-```
-
-使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.5.0`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
+把任务派给本机已配置的任意智能体，由常驻 Supervisor 监督执行，任务完成或阻塞时唤醒发单的 DSH 会话。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.1/cobax-dsh-agent-bridge-0.5.1.tgz
 ```
 
-安装后可在对话中说：“用 Codex 概括当前目录的 README，限三条，不改文件，完成后把结果发给我。” 用 `agent_run` 获取运行 ID，用 `agent_wait` 读取结果。长任务可用 `supervisor_post` 提交。[完整工具与首次使用指引](packages/agent-bridge/docs/DETAIL.md)
+退出 Desktop 后执行命令，再重新打开。也可以在插件管理器中粘贴同一 tarball URL。首次运行、Windows 启动器、账号配置、升级与故障排查见[多机安装指南](docs/INSTALL.md)。
 
-## 完成即唤醒
+## 能力矩阵
 
-Lead 通过 `agent_run` 异步派单或 `supervisor_post` 发单后可以结束当前回合。直接 run 到达终态、受监管任务通过验收或最终阻塞时，协作桥向原会话发送 run ID、结果摘要和文件路径。空闲会话立即开新回合，忙碌会话排入下一回合。用 `agent_inbox` 或 `supervisor_report` 收集并确认结果。
+| 入口或适配器 | 可做什么 | 配置位置 |
+|---|---|---|
+| 内置 Codex、Kimi、GitHub Copilot、OpenCode | 在指定工作目录派单、读取结果、停止运行。Kimi、Copilot、OpenCode 支持显式复用 ACP 会话 | 各代理自身的 CLI 和登录配置 |
+| `generic-cli` | 接入 Claude Code、Gemini 等本机命令，读取纯文本或 JSONL | `providers.json` 的 command、args、env |
+| `generic-http` | 请求 OpenAI 兼容的 Chat Completions 接口，读取 SSE 或普通 JSON | baseUrl、model 列表、可选 apiKeyEnv |
+| `dsh-native` | 为每个 run 启动独立 DSH ACP 进程，支持模型选择、流式文本和取消 | command、profile、可选 model、env |
+| 常驻 Supervisor | 检查依赖、预算、停滞及验收条件，保存报告，向原会话投递完成通知 | `supervisor_post` 的任务说明及约束 |
+| Aerial dock | 保留运行中进度行，展开任务查看执行模式、步数、各 run 的状态、耗时和摘要 | DSH 对话输入框下方的 Aerial 和“完成” |
+| CLI / stdio MCP | 从终端或其他智能体派单、等待、收集报告，共用同一 daemon | `dsh-agent-bridge` / `dsh-agent-bridge mcp` |
 
-Host 在 `127.0.0.1` 随机端口提供 `POST /wake`。同一用户的 Host 与 daemon 共用私有数据目录。并行运行多个 profile 时应分别设置 `DSH_AGENT_BRIDGE_HOME`。发现文件 `wake.endpoint` 含端口、随机 Bearer token、PID 和启动时间，请勿分享。桌面端自己的 launch token 只通过 IPC 传递，不落盘。
+先用 `agent_models` 检查 provider，再用 `agent_run` 派一件小任务，用 `agent_wait` 取回结果。模型元数据和 preferences 供 Lead 选择目标。额度、模型可访问性以真实请求为准。
 
-Host 使用 session v4 的专属消息来源 `dsh-agent-bridge`。请求包含 `text`、可选 `sessionId` 和可选 `meta.eventId`。成功返回 `{ok:true,sessionId}`。派发记录中的 `wakeRequested` 和 `originSessionId` 标记来源。缺少会话 ID 时，在已加载的非子智能体会话中按最后事件时间选择，空会话使用创建时间，同分按会话 ID 排序。指定的冷会话由 Host 恢复。
+## 四种执行模式
 
-Supervisor 的内部重试和纠偏由任务统一收口。独立 CLI/MCP 派单默认只入队。run record 或任务账本中的 `wake` 记载状态和尝试次数。关闭 DSH、缺少宿主服务或持久化确认失败时，首次请求加两次重试后保留通知队列。Host 在注入前持久化事件占位，重复请求复用回执。注入过程中崩溃的未确认事件留给收件箱处理。
+下表给出应加入 `supervisor_post` 的字段。每次另提供唯一的 `id`、`title`、`prompt` 和已存在的绝对工作目录 `cwd`。
 
-## 两层架构与升级
+| 模式 | 派单示例 | 验收方式 |
+|---|---|---|
+| single | `{"mode":"single","agent":"codex"}` | 单个目标，可按配置纠偏或重试 |
+| chain | `{"mode":"chain","steps":[{"role":"作者","agent":"kimi"},{"role":"复核","agent":"codex"}]}` | 逐步传递完整结果，失败时停止，最后一步检查 gate |
+| parallel | `{"mode":"parallel","targets":[{"agent":"kimi"},{"agent":"claude-code"}]}` | 同一说明独立执行，等待每个目标收口 |
+| escalate | `{"mode":"escalate","targets":[{"agent":"kimi"},{"agent":"codex"}],"gate":{"regex":"^PASS"}}` | 按序尝试，首个通过的结果结束任务 |
 
-```text
-DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
-              ↕ 127.0.0.1 HTTP + 私有端点令牌
-           daemon ─ CLI 子进程 / 可复用的 ACP 子进程
-```
-
-daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
-
-升级、回滚与本机 profile 迁移见[操作步骤](packages/agent-bridge/docs/DETAIL.md#两层架构与升级)。
-
-daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
+在 dock 中展开任务行查看子 run。分数表示已收口的步骤数（含跳过）与总数；当前步骤可同时有多个。完整结果仍可按 run ID 读取。工具字段、预算与 wake 交付语义见[插件详情](packages/agent-bridge/docs/DETAIL.md)。
 
 ## 从源码验证
 
-在仓库根目录使用 Node.js 22 或以上版本，将 tarball 安装到 workspace 外的新目录。将下方占位符换成绝对路径。
-
 ```sh
-mkdir dist
-npm pack ./packages/agent-bridge --pack-destination dist --ignore-scripts
-npm install --prefix <consumer> --offline --ignore-scripts --no-audit --no-fund <tarball>
-node scripts/smoke-packed.mjs <consumer>
+npm pack ./packages/agent-bridge --ignore-scripts
+npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.5.1.tgz
+node scripts/smoke-packed.mjs ./consumer
 ```
 
-MIT License.
+使用 Node.js 22 或更高版本。发布记录见 [CHANGELOG](CHANGELOG.md)。项目采用 MIT 许可证。

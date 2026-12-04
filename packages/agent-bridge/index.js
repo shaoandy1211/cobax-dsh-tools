@@ -293,7 +293,7 @@ export function apply(ctx, config) {
   )))
 
   return ctx.effect(() => {
-    const latestProgress = async () => (await loadSupervisor()).taskProgress()
+    const latestProgress = async id => (await loadSupervisor()).taskProgress(id)
     // An explicit stop removes discovery. A hard kill leaves it for the Host to recover.
     const watchdog = setInterval(() => loadSupervisor().then(m => m.reviveDaemon()).catch(() => {}), 1500)
     loadSupervisor().then(m => m.ensureSupervisor()).catch(e => console.warn('[agent-bridge] daemon:', e.message))
@@ -329,7 +329,7 @@ export function apply(ctx, config) {
         if (url.pathname === '/health') return sendJson(res, 200, { ok: true })
         if (req.method !== 'GET') return sendJson(res, 405, { error:'GET required' })
         if (url.pathname === '/supervisor') return sendJson(res, 200, await (await loadSupervisor()).peekSupervisor('status'))
-        if (url.pathname === '/progress') return sendJson(res, 200, await latestProgress())
+        if (url.pathname === '/progress') return sendJson(res, 200, await latestProgress(url.searchParams.get('taskId')))
         if (url.pathname === '/list' || url.pathname === '/state') {
           const hours = Number(url.searchParams.get('hours') ?? 24)
           return sendJson(res, 200, await (await loadSupervisor()).call('state', Number.isFinite(hours) ? hours : 24))

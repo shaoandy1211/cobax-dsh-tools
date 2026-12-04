@@ -29,6 +29,7 @@ if (process.execArgv.includes('-p') && prompt?.startsWith('fixture:steer')) {
 }`);
 process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(fixture.replaceAll('\\\\','/'))].filter(Boolean).join(' ');
 process.env.DSH_BRIDGE_FIXTURE = 'fixture-value';
+process.env.DSH_MASK_TEST = 'synthetic-split-credential';
 await mkdir(path.join(home,'cache'));
 await writeFile(path.join(home,'cache','models.json'), JSON.stringify({copilot:{models:[],discoveredAt:new Date().toISOString()}}));
 const env = { ...process.env, KIMI_BIN: process.execPath };
@@ -84,7 +85,7 @@ try {
   assert.deepEqual(recentStats(history.reverse()), {
     count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
   });
-  assert.equal(core.version, '0.5.0');
+  assert.equal(core.version, '0.5.1');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -115,6 +116,10 @@ try {
   assert.match(reports.reports.join('\n'), /packed-gate · done/);
   assert.equal((await core.listNotifications()).filter(n => n.taskId === spec.id).length, 1);
   const sup = await import(supervisor);
+  const single = (await sup.taskProgress(spec.id)).tasks[0];
+  assert.equal(single.mode,'single');
+  assert.equal(single.settled,1);
+  assert.ok(single.children[0].summary.includes('42'));
   assert.equal((await sup.ackTasks(reports.cursor)).acknowledged, 1);
   assert.equal((await sup.taskReport({})).reports.length, 0);
   const getRows = async () => (await readFile(path.join(home,'state.jsonl'),'utf8')).trimEnd().split('\n').map(JSON.parse);

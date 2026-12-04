@@ -83,6 +83,19 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function TaskLine({ task }) {
+      return h('details', {style:{padding:'2px 0'}},
+        h('summary', {style:{cursor:'pointer'}},
+          h('span', {style:{border,borderRadius:8,padding:'0 5px'}}, task.mode),
+          ' ', task.title, ' · ', task.settled + '/' + task.total, ' · ', task.status,
+          task.currentSteps.length ? ' · ' + T('step ', '步骤 ') + task.currentSteps.join(', ') : ''),
+        task.children.map(c => h('div', {key:c.step,style:{paddingLeft:14,overflowWrap:'anywhere'}},
+          [c.step,c.role,c.agent,c.model || T('provider default','默认模型'),c.status,
+            c.durationMs == null ? null : c.durationMs + 'ms',c.runId].filter(Boolean).join(' · '),
+          c.progress || c.summary ? h('div',{style:{color:muted,display:'-webkit-box',WebkitBoxOrient:'vertical',
+            WebkitLineClamp:c.progress ? 1 : 3,overflow:'hidden'}}, c.progress || c.summary) : null)));
+    }
+
     function AerialDock(props) {
       const [list, setList] = useState(null);
       const [usage, setUsage] = useState(null);
@@ -130,6 +143,7 @@ window.__ModuleLoader__.load({
       const summary = list?.summary;
       const live = list?.live || [];
       const finished = list?.finished || [];
+      const visibleTasks = (list?.tasks || []).filter(t => showDone || !['done','failed','blocked'].includes(t.status));
       const runningCount = live.length + (leadRunning ? 1 : 0);
 
       return h('div', { style: { borderTop: border, padding: '4px 10px 5px', fontSize: 11, color: 'inherit' } },
@@ -158,10 +172,11 @@ window.__ModuleLoader__.load({
           discovery.configError ? ' · ' + discovery.configError : '') : null,
         open
           ? (
-              runningCount === 0 && !(showDone && finished.length > 0)
+              runningCount === 0 && visibleTasks.length === 0 && !(showDone && finished.length > 0)
                 ? h('div', { style: { fontSize: 10.5, color: muted, marginTop: 2 } },
                     T('This task is idle and no delegated agent is running.', '当前任务空闲，没有智能体在运行。'))
                 : h('div', { style: { marginTop: 2, maxHeight: 150, overflowY: 'auto' } },
+                    visibleTasks.map(task => h(TaskLine,{key:task.id,task})),
                     leadRunning
                       ? h(AgentLine, {
                           color: COLORS.running,
@@ -186,7 +201,7 @@ window.__ModuleLoader__.load({
                             color: COLORS[run.status] || '#94a3b8',
                             agent: (run.model && run.model !== 'null' ? run.model : run.agent),
                             effort: run.effort || '',
-                            title: run.title || '',
+                            title: run.title || '', progress: run.resultSummary || run.error,
                             time: elapsed(run, now),
                             dim: true,
                           })))

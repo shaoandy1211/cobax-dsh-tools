@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 
 // The parent smoke supplies an already running daemon and its isolated profile.
 export async function smokeProviders({home, tool, core}) {
@@ -41,9 +41,12 @@ else {
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const api = {id:'fixture-http', type:'generic-http', baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',
-    protocol:'openai-chat', apiKeyEnv:'DSH_BRIDGE_FIXTURE', models:['fixture-model']};
+    protocol:'openai-chat', apiKeyEnv:'HTTP_TOKEN', env:{HTTP_TOKEN:'${DSH_BRIDGE_FIXTURE}'}, models:['fixture-model']};
   try {
-    await save([cli,missing,api]);
+    const masked = {id:'masked',type:'generic-cli',command:process.execPath,apiKeyEnv:'CHILD_TOKEN',
+      env:{CHILD_TOKEN:'${DSH_MASK_TEST}'},args:['-e',
+        'const s=process.env.CHILD_TOKEN;process.stdout.write(s.slice(0,8));setTimeout(()=>console.log(s.slice(8)),40)']};
+    await save([cli,missing,api,masked]);
     const models = async () => JSON.parse(await tool('agent_models',{}));
     const before = await models();
     assert.equal(before[cli.id].available,true);
@@ -51,6 +54,11 @@ else {
     for (const id of ['kimi','codex','copilot','opencode']) assert.equal(before[id].type,'builtin');
     const run = async (id,prompt,extra = {}) => JSON.parse(await tool('agent_run',{agent:id,prompt,cwd:home,async:false,...extra}));
     const prompt = 'literal & | " {cwd} $1';
+    const echoed = await run(masked.id,'check masking');
+    assert.equal(echoed.result,'<REDACTED>');
+    for (const filename of [echoed.record.outputFile,path.join(home,'state.jsonl')]) {
+      assert.ok(!(await readFile(filename,'utf8')).includes(process.env.DSH_MASK_TEST));
+    }
     const r = await run(cli.id,prompt);
     assert.equal(r.result,[prompt,'fixture-v1','high',home,'fixture-value'].join('|'));
     assert.equal(r.record.usage.totalTokens,20);

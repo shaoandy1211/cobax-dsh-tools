@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
+import { transportEnv } from './providers.mjs';
 import { acpClient } from './runtime.mjs';
 import { request, terminate } from './sessions.mjs';
-import { compact } from './supervisor-rules.mjs';
 
 export async function runNative(provider, record, { timeoutMs, signal, streamText, onSpawn }) {
   const args = [...provider.invocation.prefix, ...(provider.args || []), '--profile', provider.profile || 'acp'];
   const child = spawn(provider.invocation.command, args, { cwd:record.cwd, windowsHide:true, stdio:'pipe',
-    env:{...process.env,...provider.env,DSH_AGENT_BRIDGE_WORKER:'1',DSH_BRIDGE_PARENT_RUN:record.id} });
+    env:{...process.env,...transportEnv(provider),DSH_AGENT_BRIDGE_WORKER:'1',DSH_BRIDGE_PARENT_RUN:record.id} });
   const session = { child, pid:child.pid, agent:record.agent };
   session.exited = new Promise(resolve => child.once('close', () => { session.dead = true; resolve(); }));
   let id, result = '', usage = null, timedOut = false, stopping;
@@ -44,7 +44,7 @@ export async function runNative(provider, record, { timeoutMs, signal, streamTex
       error:status === 'completed' ? null : 'DSH ACP stop: ' + (reason || 'missing stopReason')}};
   } catch (e) {
     const status = timedOut || e.code === 'ETIMEDOUT' ? 'timeout' : signal.aborted ? 'stopped' : 'failed';
-    return {result,patch:{status,usage,timedOut:status === 'timeout',error:'DSH ACP: ' + compact(e.message)}};
+    return {result,patch:{status,usage,timedOut:status === 'timeout',error:'DSH ACP: ' + e.message}};
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort',stop);

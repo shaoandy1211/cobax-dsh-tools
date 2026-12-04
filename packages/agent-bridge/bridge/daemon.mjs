@@ -59,6 +59,40 @@ function validate(s, tasks) {
 
 const publicMethods = new Set('agentStatus listModels accountUsage startRun waitRun readRun runTree stopRun listNotifications ackNotifications nudgeRun tailRun steerRun resultText'.split(' '));
 
+// Project only display fields. Never read result files during a dock poll.
+function dockTask(t) {
+  const spec = t.spec, mode = spec.mode || 'single';
+  const items = spec.steps || spec.targets || [spec];
+  const singleIds = [];
+  if (mode === 'single') {
+    singleIds.push(t.intent?.id || t.runId || spec.runId);
+    let parent = t.intent?.parent || runs.get(singleIds[0])?.parentId;
+    while (parent && !singleIds.includes(parent) && (parent === spec.runId || runs.get(parent)?.taskId === spec.id)) {
+      singleIds.unshift(parent);
+      parent = runs.get(parent)?.parentId;
+    }
+  }
+  const children = (mode === 'single' ? singleIds.map(() => spec) : items).map((item,i) => {
+    const slot = t.slots?.[i];
+    const id = mode === 'single' ? singleIds[i] : slot?.runId;
+    const run = runs.get(id);
+    const collected = slot && !['pending','running'].includes(slot.status);
+    const awaitingGate = !t.report && !t.intent && spec.gate && run?.status === 'completed' &&
+      (mode === 'single' ? i === singleIds.length-1 : mode !== 'chain' || i === items.length-1);
+    const status = collected ? slot.status : awaitingGate ? 'review' : run?.status || (t.report ? 'skipped' : 'pending');
+    const start = Date.parse(run?.startedAt), end = run?.endedAt ? Date.parse(run.endedAt) : Date.now();
+    return {step:i+1,role:item.role || null,agent:item.agent,model:run?.model || item.model || null,
+      runId:run?.id || null,status,durationMs:slot?.elapsedMs ?? (Number.isFinite(start) && Number.isFinite(end) ? Math.max(0,end-start) : null),
+      progress:active(status) ? compact(slot?.progress?.detail || t.progress?.detail || logView(run).lines.at(-1)) : '',
+      summary:compact(slot?.summary || run?.resultSummary || run?.error || (mode === 'single' && i === singleIds.length-1 && t.summary) || '')};
+  });
+  const currentSteps = children.filter(c => active(c.status) || c.status === 'review').map(c => c.step);
+  const next = children.find(c => c.status === 'pending');
+  return {id:spec.id,title:compact(spec.title),mode,status:t.status,children,total:children.length,
+    settled:children.length-currentSteps.length-children.filter(c => c.status === 'pending').length,
+    currentSteps:currentSteps.length || !next || t.report ? currentSteps : [next.step],summary:compact(t.summary)};
+}
+
 async function daemon() {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const hash = createHash('sha256').update(fs.realpathSync.native(dir)).digest('hex').slice(0, 24);
@@ -267,7 +301,11 @@ async function daemon() {
       }
       case 'wakeReceipt': return wakeReceipt(...args);
       case 'sessions': return listSessions();
-      case 'state': return { ...runtime.dockState(args ?? 24), supervisor:state.paused ? 'paused' : 'online' };
+      case 'state': {
+        const cutoff = Date.now() - (args ?? 24)*3600000;
+        const visible = Array.from(tasks.values()).filter(t => !t.report || Date.parse(t.endedAt) >= cutoff);
+        return { ...runtime.dockState(args ?? 24), tasks:visible.map(dockTask), supervisor:state.paused ? 'paused' : 'online' };
+      }
       case 'ping': return info();
       case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
       case 'post': {
@@ -280,7 +318,7 @@ async function daemon() {
       case 'progress': {
         if (args && !tasks.has(args)) throw Error('unknown task');
         const selected = args ? [tasks.get(args)] : Array.from(tasks.values()).filter(t => !t.report);
-        return { ...info(), progress:selected.flatMap(t => t.slots ? t.slots.filter(slot => slot.progress).map(slot => ({taskId:t.spec.id,...slot.progress})) : t.progress ? [{taskId:t.spec.id,...t.progress}] : []) };
+        return { ...info(), tasks:selected.map(dockTask), progress:selected.flatMap(t => t.slots ? t.slots.filter(slot => slot.progress).map(slot => ({taskId:t.spec.id,...slot.progress})) : t.progress ? [{taskId:t.spec.id,...t.progress}] : []) };
       }
       case 'report': {
         if (!Number.isSafeInteger(args) || args < 0) throw Error('invalid cursor');

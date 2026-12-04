@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent 协作桥",
-    "description": "Delegate tasks to any locally configured agent (Codex, Kimi, Copilot, Claude Code, Gemini, DSH agents, or custom CLI/HTTP services). The resident Supervisor monitors long tasks, corrects drift, and collects results.",
+    "description": "Delegate to local agents, follow single, chain, parallel and escalate tasks in Aerial, and wake the originating DSH session when the Supervisor finishes.",
     "detail": "docs/DETAIL.md"
   }
 }

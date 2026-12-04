@@ -1,3 +1,5 @@
+import { transportEnv } from './providers.mjs';
+
 // Buffer incomplete transport lines across arbitrary stdout or network chunks.
 function lines(consume) {
   let pending = '';
@@ -36,7 +38,7 @@ export async function chatCompletion(p, record, {signal, timeoutMs, streamText})
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = AbortSignal.any([signal, deadline]);
   const headers = { 'content-type':'application/json', accept:'text/event-stream' };
-  if (p.apiKeyEnv) headers.authorization = 'Bearer ' + process.env[p.apiKeyEnv];
+  if (p.apiKeyEnv) headers.authorization = 'Bearer ' + (transportEnv(p)[p.apiKeyEnv] ?? process.env[p.apiKeyEnv]);
   let result = '', usage = null, done = false, finished = false;
   const acceptUsage = value => {
     if (value) usage = { ...value, totalTokens:value.total_tokens ?? value.totalTokens };

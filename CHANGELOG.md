@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 (2026-12-04)
+
+- Resolve provider environment references at the CLI, HTTP and native ACP transport boundaries. Document the Desktop account and official API-key routes.
+- Show Supervisor mode, current steps, durations and short results in the Aerial dock. Both state and progress endpoints expose the same task projection.
+- Add portable provider examples and installation, upgrade, rollback and MCP instructions.
+
 ## 0.5.0 (2026-12-04)
 
 - Expose operator-supplied model metadata and profile preferences alongside provider availability and recent observations.
