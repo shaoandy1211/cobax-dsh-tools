@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { compact as line } from './supervisor-rules.mjs';
-import { dataDir } from './sessions.mjs';
+import { dataDir } from './paths.mjs';
 
 export const endpointFile = path.join(dataDir, 'wake.endpoint');
 

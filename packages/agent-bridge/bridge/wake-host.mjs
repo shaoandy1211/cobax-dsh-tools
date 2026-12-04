@@ -4,7 +4,8 @@ import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { dataDir } from './sessions.mjs';
+import { dataDir } from './paths.mjs';
+import { call } from './supervisor.mjs';
 import { endpointFile } from './wake.mjs';
 
 async function messageFactory() {
@@ -30,7 +31,6 @@ function latestAgent(agents) {
 export function startWakeHost(ctx) {
   const token = randomBytes(32).toString('hex');
   const expected = Buffer.from('Bearer ' + token);
-  const receipts = path.join(dataDir, 'wake-receipts');
   let closed = false;
   const server = http.createServer(async (req, res) => {
     const reply = (code, body = {}) => {
@@ -54,20 +54,20 @@ export function startWakeHost(ctx) {
       if (typeof text !== 'string' || !text.trim() || (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId))) return reply(400);
       const id = meta?.eventId;
       if (id !== undefined && (typeof id !== 'string' || !id || id.length > 160)) return reply(400);
-      const receipt = id && path.join(receipts, createHash('sha256').update(id).digest('hex'));
-      const prior = () => {
-        const saved = JSON.parse(fs.readFileSync(receipt, 'utf8'));
-        return saved.ok ? reply(200, saved) : reply(503);
-      };
-      if (receipt && fs.existsSync(receipt)) return prior();
+      const receipt = id && createHash('sha256').update(id).digest('hex');
+      const prior = saved => saved.ok ? reply(200,saved) : reply(503);
+      if (receipt) {
+        const saved = await call('wakeReceipt',['read',receipt]);
+        if (saved) return prior(saved);
+      }
       let agent = sessionId ? ctx.agents.get(sessionId) : latestAgent(ctx.agents);
       if (!agent && sessionId) agent = (await ctx.sessionController.resolveAgent(sessionId)).agent;
       if (!agent || agent.session.header.origin === 'subagent') return reply(409);
       const message = (await factory)({ content: [{ type: 'text', text }], source: { kind: 'dsh-agent-bridge' } });
       if (closed) return reply(503);
       if (receipt) {
-        try { fs.writeFileSync(receipt, '{}', { flag: 'wx', mode: 0o600, flush: true }); }
-        catch (e) { if (e.code === 'EEXIST') return prior(); throw e; }
+        const claim = await call('wakeReceipt',['reserve',receipt]);
+        if (!claim.created) return prior(claim.receipt);
       }
       // Reserve before admission. An ambiguous crash/flush leaves the durable inbox available.
       agent.followup(message);
@@ -76,10 +76,7 @@ export function startWakeHost(ctx) {
         return reply(503);
       }
       const ack = { ok: true, sessionId: agent.session.id };
-      if (receipt) {
-        fs.writeFileSync(receipt + '.tmp', JSON.stringify(ack), { mode: 0o600 });
-        fs.renameSync(receipt + '.tmp', receipt);
-      }
+      if (receipt) await call('wakeReceipt',['confirm',receipt,ack]);
       reply(200, ack);
     } catch (e) {
       console.warn('[agent-bridge] wake delivery failed:', e.code || e.name);
@@ -91,7 +88,7 @@ export function startWakeHost(ctx) {
   factory.then(create => {
     if (closed) return;
     if (typeof create !== 'function') throw Error('missing createUserMessage');
-    fs.mkdirSync(receipts, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     server.listen(0, '127.0.0.1', () => {
       if (closed) return;
       const tmp = endpointFile + '.' + randomBytes(8).toString('hex') + '.tmp';

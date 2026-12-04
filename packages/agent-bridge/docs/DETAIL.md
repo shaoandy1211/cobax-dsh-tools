@@ -7,13 +7,13 @@
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.2.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.3.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz
 ```
 
 ## 第一次派单
@@ -42,9 +42,21 @@ Host 使用 session v4 的专属消息来源 `dsh-agent-bridge`。请求包含 `
 
 Supervisor 的内部重试和纠偏由任务统一收口。独立 CLI/MCP 派单默认只入队。run record 或任务账本中的 `wake` 记载状态和尝试次数。关闭 DSH、缺少宿主服务或持久化确认失败时，首次请求加两次重试后保留通知队列。Host 在注入前持久化事件占位，重复请求复用回执。注入过程中崩溃的未确认事件留给收件箱处理。
 
-## 升级与卸载
+## 两层架构与升级
 
-先结束任务并收集结果，运行旧安装提供的 `dsh-agent-bridge supervisor stop`。用 `plugin_manager` 的 `remove_bundle` 按包名移除旧版，再用 `install_bundle` 安装新版 tarball。从双包版迁移时逐个移除旧包；如需卸载，到移除步骤为止。按宿主提示重启，通过 `list_bundles` 和 `list_plugins` 确认只列出一个协作桥。运行记录保留在本机数据目录。
+```text
+DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
+              ↕ 127.0.0.1 HTTP + 私有端点令牌
+           daemon ─ CLI 子进程 / 可复用的 ACP 子进程
+```
+
+daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
+
+1. 从 v0.2.0 升级前，收集并确认在途任务，运行旧版 `dsh-agent-bridge supervisor stop`。备份整个 `DSH_AGENT_BRIDGE_HOME`（默认 `~/.dsh-agent-bridge`）。
+2. 用 `remove_bundle` 移除旧包，再用 `install_bundle` 安装本页 v0.3.0 tarball。重启 DSH；也可运行新版 `dsh-agent-bridge supervisor start`。首次启动从旧文件导入，保留报告游标和已读状态。用 `supervisor status`、`tree` 和 `notifications list` 核对。
+3. 回滚时先收集 v0.3.0 结果，停止 daemon、关闭 Host，另存当前数据目录。恢复升级前备份，移除 v0.3.0 并重新安装 [v0.2.0 发布包](https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz)，重启 Host 和旧 Supervisor。v0.3.0 期间新增记录保留在另存目录中。
+
+daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 
 ## English
 

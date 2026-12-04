@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,6 +13,19 @@ const cli = path.join(pkg, 'bridge', 'cli.mjs');
 const supervisor = pathToFileURL(path.join(pkg, 'bridge', 'supervisor.mjs')).href;
 const home = await mkdtemp(path.join(tmpdir(), 'dsh-packed-'));
 process.env.DSH_AGENT_BRIDGE_HOME = home;
+process.env.KIMI_BIN = process.execPath;
+const fixture = path.join(home, 'fixture.cjs');
+await writeFile(fixture, `const prompt = process.execArgv[process.execArgv.indexOf('-p') + 1];
+if (process.execArgv.includes('-p') && prompt?.startsWith('fixture:stall')) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60000);
+  process.exit(0);
+}
+if (process.execArgv.includes('-p') && prompt?.startsWith('fixture:steer')) {
+  if (!prompt.includes('42')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60000);
+  console.log('42');
+  process.exit(0);
+}`);
+process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(fixture.replaceAll('\\\\','/'))].filter(Boolean).join(' ');
 const env = { ...process.env, KIMI_BIN: process.execPath };
 const exec = promisify(execFile);
 const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args],
@@ -35,10 +48,16 @@ try {
   assert.match(sections[0].text, /agent_run/);
   assert.match(sections[0].text, /Never drop a delegated result/);
   assert.deepEqual(JSON.parse(await tools.get('agent_tree').execute({})).roots, []);
-  assert.equal((await run('status')).online, false);
-  // Node -p stands in for the Kimi CLI. It starts the real daemon with piped
-  // stdio, which the bridge worker drains before writing its terminal record.
-  const prompt = `import(${JSON.stringify(supervisor)}).then(async m => console.log((await m.ensureSupervisor()).pid))`;
+  assert.equal((await run('status')).online, true);
+  const mcp = spawn(process.execPath,[cli,'mcp'],{env,stdio:'pipe',windowsHide:true});
+  const lines = [];
+  mcp.stdout.setEncoding('utf8').on('data',chunk => lines.push(chunk));
+  const exited = new Promise((resolve,reject) => mcp.once('error',reject).once('close',resolve));
+  mcp.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n');
+  assert.equal(await exited,0);
+  assert.ok(JSON.parse(lines.join('')).result.tools.some(t=>t.name==='agent_run'));
+  // Node -p reports the actual parent PID of the spawned CLI.
+  const prompt = 'process.ppid';
   const { runId } = await run('run', '--agent', 'kimi', '--prompt', prompt);
   const record = await run('wait', runId, '--timeout', '10000');
   assert.equal(record.status, 'completed', record.error);
@@ -46,18 +65,11 @@ try {
   const info = await run('status');
   assert.equal(info.online, true);
   assert.ok((await readFile(record.resultFile, 'utf8')).split(/\s+/).includes(String(info.pid)));
-  function workerAlive() {
-    try { process.kill(record.workerPid, 0); return true; } catch (error) {
-      if (error.code === 'ESRCH') return false;
-      throw error;
-    }
-  }
-  assert.ok(Number.isSafeInteger(record.workerPid) && record.workerPid > 0);
-  for (let i = 0; i < 100 && workerAlive(); i++) await delay(50);
-  assert.equal(workerAlive(), false, 'dispatching worker must exit while the daemon stays online');
+  assert.equal(record.workerPid, record.pid);
+  assert.notEqual(record.pid, info.pid);
   assert.equal((await run('supervisor', 'start')).pid, info.pid);
   const core = await import(pathToFileURL(path.join(pkg, 'bridge', 'bridge.mjs')));
-  assert.equal(core.version, '0.2.0');
+  assert.equal(core.version, '0.3.0');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -69,22 +81,87 @@ try {
   assert.equal(direct.originSessionId, 'smoke-lead');
   assert.equal(direct.wake.state, 'queued');
   assert.equal(direct.wake.attempts, 3);
-  assert.equal(core.listNotifications({ unreadOnly: true }).filter(n => n.runId === direct.id).length, 1);
-  assert.equal(core.ackNotifications(direct.id).acknowledged, 1);
+  assert.equal((await core.listNotifications({ unreadOnly: true })).filter(n => n.runId === direct.id).length, 1);
+  assert.equal((await core.ackNotifications(direct.id)).acknowledged, 1);
   const spec = { id: 'packed-gate', title: 'Gate regression', agent: 'kimi', prompt: '6 * 7',
     cwd: home, maxRetries: 0, gate: { regex: '42' } };
   await tools.get('supervisor_post').execute(spec, lead);
   let taskWake;
   for (let i = 0; i < 120 && !taskWake; i++) {
     await delay(100);
-    const rows = (await readFile(path.join(home, 'supervisor', 'tasks.jsonl'), 'utf8')).trimEnd().split('\n').map(JSON.parse);
+    const rows = (await readFile(path.join(home, 'state.jsonl'), 'utf8')).trimEnd().split('\n').map(JSON.parse);
     taskWake = rows.find(e => e.taskId === spec.id && e.type === 'wake');
   }
   assert.equal(taskWake?.patch.wake.state, 'queued');
   const reports = await (await import(supervisor)).taskReport({});
   assert.match(reports.reports.join('\n'), /packed-gate · done/);
-  assert.equal(core.listNotifications().filter(n => n.taskId === spec.id).length, 1);
-  console.log('PASS: installed tools, prompt, worker exit, daemon identity, gate, Lead origin, three wake attempts, inbox/ack');
+  assert.equal((await core.listNotifications()).filter(n => n.taskId === spec.id).length, 1);
+  const sup = await import(supervisor);
+  assert.equal((await sup.ackTasks(reports.cursor)).acknowledged, 1);
+  assert.equal((await sup.taskReport({})).reports.length, 0);
+  const childExec = { agent: { session: { id:'fixture', header:{origin:'subagent'} } } };
+  const tool = (name,args) => tools.get(name).execute(args,childExec);
+  const getRows = async () => (await readFile(path.join(home,'state.jsonl'),'utf8')).trimEnd().split('\n').map(JSON.parse);
+  for (const [id,prompt,extra] of [
+    ['retry','process.exit(2)',{maxRetries:1}],
+    ['stall','fixture:stall',{stallMs:250}],
+  ]) {
+    await tool('supervisor_post',{id,title:id,agent:'kimi',cwd:home,prompt,...extra});
+    let report;
+    for (let i=0; i<180 && !report; i++) {
+      await delay(100);
+      report = (await getRows()).find(e => e.taskId === id && e.type === 'report');
+    }
+    assert.equal(report?.patch.status,'blocked');
+    assert.equal(report.patch.reason,id === 'stall' ? 'stall' : 'failed');
+    const rows = (await getRows()).filter(e => e.taskId === id);
+    assert.equal(rows.filter(e => e.action === (id === 'stall' ? 'nudge' : 'retry')).length,1);
+    console.log(id, rows.filter(e => e.action === 'attach').map(e=>e.patch.runId),report.patch.reason);
+  }
+  const slow = JSON.parse(await tool('agent_run',{agent:'kimi',prompt:'fixture:steer'}));
+  const steered = JSON.parse(await tool('agent_steer',{runId:slow.runId,extraInstructions:'42'}));
+  assert.ok(steered.newRunId);
+  const corrected = JSON.parse(await tool('agent_wait',{runId:steered.newRunId,timeoutMs:8000}));
+  assert.equal(corrected.result.trim(),'42', corrected.record.error);
+  assert.equal((await core.readRun(slow.runId)).status,'stopped');
+  assert.match(await tool('agent_tail',{runId}),new RegExp(String(info.pid)));
+  assert.ok(JSON.parse(await tool('agent_wait',{runId})).result.includes(String(info.pid)));
+  assert.ok(JSON.parse(await tool('agent_tree',{})).roots.some(r=>r.id===runId));
+  assert.match(await tool('agent_usage',{}),/queried/);
+  // Kill the daemon during a run. Observe recovery via read-only status, without issuing a starting RPC.
+  const interrupted = await core.startRun({ agent:'kimi',cwd:home,prompt:'setTimeout(()=>{},4500)' });
+  process.kill(info.pid,'SIGKILL');
+  let revived;
+  for(let i=0;i<120;i++) {
+    await delay(100);
+    revived = await sup.peekSupervisor();
+    if(revived.online && revived.pid !== info.pid) break;
+  }
+  assert.ok(revived.online && revived.pid !== info.pid);
+  assert.equal((await core.readRun(interrupted.runId)).stale,true);
+  assert.equal((await core.readRun(runId)).status,'completed');
+  assert.equal((await sup.supervisorStatus()).tasks.length,3);
+  assert.equal((await sup.taskReport({})).reports.length,2);
+  assert.equal((await core.listNotifications()).filter(n=>n.runId===direct.id).length,1);
+  const legacy = await mkdtemp(path.join(tmpdir(),'dsh-migrate-'));
+  const old = (...args) => exec(process.execPath,[cli,...args],{env:{...env,DSH_AGENT_BRIDGE_HOME:legacy},windowsHide:true});
+  try {
+    await mkdir(path.join(legacy,'runs','old'),{recursive:true});
+    await mkdir(path.join(legacy,'supervisor'));
+    await writeFile(path.join(legacy,'runs','old','record.json'),JSON.stringify({id:'old',status:'completed',endedAt:new Date().toISOString()}));
+    await writeFile(path.join(legacy,'notifications.jsonl'),[JSON.stringify({runId:'old'}),JSON.stringify({ack:['old']}),''].join('\n'));
+    const event = {cursor:1,type:'done',taskId:'legacy',patch:{spec:{id:'legacy',title:'legacy'},status:'done',report:'legacy report',reason:'completed',reportCursor:1,acked:true}};
+    await writeFile(path.join(legacy,'supervisor','tasks.jsonl'),JSON.stringify(event)+'\n');
+    assert.equal(JSON.parse((await old('status','old')).stdout).status,'completed');
+    assert.deepEqual(JSON.parse((await old('notifications','list','--unread')).stdout),[]);
+    assert.deepEqual(JSON.parse((await old('supervisor','report')).stdout).reports,[]);
+    await old('supervisor','stop');
+    await writeFile(path.join(legacy,'state.jsonl'),'{"interrupted"',{flag:'a'});
+    assert.equal(JSON.parse((await old('supervisor','status')).stdout).tasks[0].id,'legacy');
+    assert.equal(JSON.parse((await old('notifications','list')).stdout).filter(n=>n.runId==='old').length,1);
+  } finally { await old('supervisor','stop'); await rm(legacy,{recursive:true,force:true}); }
+  console.log('PASS packed: direct parent',info.pid,'revived',revived.pid,'run',runId,'stale',interrupted.runId);
+
 } finally {
   for (const dispose of disposers.reverse()) dispose();
   await run('supervisor', 'stop');

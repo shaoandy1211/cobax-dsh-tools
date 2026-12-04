@@ -103,7 +103,7 @@ window.__ModuleLoader__.load({
       if (!leadRunning) leadStart.current = null;
 
       const load = useCallback(async () => {
-        try { setList(await getJson('/list')); setError(null); }
+        try { setList(await getJson('/state')); setError(null); }
         catch (e) { setError(e.message); }
       }, []);
       const loadUsage = useCallback(async () => {

@@ -1,0 +1,338 @@
+import { deliverWake } from './wake.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import net from 'node:net';
+import { createHash, randomUUID } from 'node:crypto';
+import { exec, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { dataDir } from './paths.mjs';
+import { tasks, state, ledger, append, replay, runs, logView, wakeReceipt } from './state.mjs';
+import * as runtime from './runtime.mjs';
+import { listSessions, expireSessions, shutdownAll } from './sessions.mjs';
+import { startRun, nudgeRun, stopRun, readRun, appendNotice, listNotifications } from './runtime.mjs';
+import { active, compact, changes, observe, runCost, exceeds } from './supervisor-rules.mjs';
+
+const self = fileURLToPath(import.meta.url);
+const dir = path.join(dataDir, 'supervisor');
+const endpoint = path.join(dataDir, 'daemon.endpoint');
+const atomic = (file, data) => {
+  fs.writeFileSync(file + '.tmp', data, { mode: 0o600 });
+  fs.renameSync(file + '.tmp', file);
+};
+
+function validate(s, tasks) {
+  if (!s || !/^[\w-]{1,80}$/.test(s.id) || typeof s.id !== 'string') throw Error('invalid task id');
+  if (!['kimi','codex','copilot','opencode'].includes(s.agent) || ![s.prompt,s.title,s.cwd].every(v => typeof v === 'string' && v.trim()))
+    throw Error('expected agent, title, prompt and cwd');
+  if (!path.isAbsolute(s.cwd) || !fs.statSync(s.cwd).isDirectory()) throw Error('expected absolute cwd directory');
+  if ([...tasks.keys()].some(id => id.toLowerCase() === s.id.toLowerCase())) throw Error('task ids must differ beyond case');
+  if (s.runId !== undefined) {
+    if (typeof s.runId !== 'string' || !/^[\w-]{1,80}$/.test(s.runId)) throw Error('invalid run id');
+    const r = readRun(s.runId);
+    if (r.supervised || [...tasks.values()].some(t => t.spec.runId === s.runId)) throw Error('run already supervised');
+    if (r.agent !== s.agent || path.relative(r.cwd,s.cwd) || s.deps?.length) throw Error('adoption requires matching agent/cwd and no deps');
+  }
+  for (const k of ['deps','allowedPaths','forbiddenActions','planSteps']) {
+    if (s[k] !== undefined && !(Array.isArray(s[k]) && s[k].every(v => typeof v === 'string' && v.trim()))) throw Error('invalid ' + k);
+  }
+  for (const [k,v,min] of [['maxRetries',s.maxRetries,0],['timeoutMs',s.timeoutMs,1],['stallMs',s.stallMs,1],
+    ['maxTokens',s.budget?.maxTokens,0],['maxCredits',s.budget?.maxCredits,0]]) {
+    if (v !== undefined && (!Number.isFinite(v) || v < min || (k !== 'maxCredits' && !Number.isSafeInteger(v)))) throw Error('invalid ' + k);
+  }
+  if (s.budget && (!Object.keys(s.budget).length || Object.keys(s.budget).some(k => !['maxTokens','maxCredits'].includes(k)))) throw Error('invalid budget');
+  if (s.gate) {
+    if (Object.keys(s.gate).length !== 1 || !(typeof s.gate.cmd === 'string' && s.gate.cmd.trim() || typeof s.gate.regex === 'string')) throw Error('expected one gate cmd or regex');
+    if ('regex' in s.gate) new RegExp(s.gate.regex);
+  }
+  const seen = new Set();
+  function cyclic(id) {
+    if (id === s.id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return tasks.get(id)?.spec.deps?.some(cyclic);
+  }
+  if (s.deps?.some(cyclic)) throw Error('dependency cycle');
+}
+
+const publicMethods = new Set('agentStatus listModels accountUsage startRun waitRun readRun runTree stopRun listNotifications ackNotifications nudgeRun tailRun steerRun resultText'.split(' '));
+
+async function daemon() {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const hash = createHash('sha256').update(fs.realpathSync.native(dir)).digest('hex').slice(0, 24);
+  const lock = net.createServer(s => s.destroy());
+  // Named pipes and Linux abstract sockets release the single-writer lease even on hard kill.
+  const address = process.platform === 'win32' ? '\\\\.\\pipe\\bridge-supervisor-' + hash
+    : process.platform === 'linux' ? '\0bridge-supervisor-' + hash : { host: '127.0.0.1', port: 30000 + parseInt(hash.slice(0,4),16) % 20000 };
+  await new Promise((ok, fail) => lock.once('error', fail).listen(address, ok));
+  replay();
+  const busy = new Set();
+  let closing = false;
+  const event = (action, taskId, patch) => append({ type: patch.report ? 'report' : action === 'wake' ? 'wake' : 'task', action, taskId, patch });
+  const history = listNotifications({ limit: Infinity }).filter(n => n.kind === 'supervisor');
+  const notices = new Set(history.map(n => n.signature));
+  const unread = new Set(history.filter(n => !n.read).map(n => n.signature));
+  function notify(t) {
+    const signature = t.spec.id + ':' + t.reason;
+    if (!notices.has(signature)) {
+      appendNotice({ kind: 'supervisor', at: new Date().toISOString(), signature, reason: t.reason, taskId: t.spec.id,
+        runId: t.runId || 'task-' + t.spec.id, status: t.status, preview: t.report });
+      notices.add(signature); unread.add(signature);
+    }
+    if (t.acked && unread.has(signature)) {
+      appendNotice({at:new Date().toISOString(),ack:[signature]});
+      unread.delete(signature);
+    }
+  }
+  async function wakeTask(t) {
+    if (t.wake || !(t.spec.wakeRequested || t.spec.originSessionId)) return;
+    let r;
+    if (t.runId) { try { r = readRun(t.runId); } catch { /* ledger is evidence */ } }
+    const wake = await deliverWake({ ...t.spec, runId: t.runId, taskId: t.spec.id,
+      status: t.status === 'done' ? 'completed' : ['failed','timeout','stopped'].includes(t.reason) ? 'failed' : 'blocked',
+      summary: t.summary || t.reason, file: r && fs.existsSync(r.resultFile) ? r.resultFile : ledger, startedAt: t.startedAt || t.endedAt, endedAt: t.endedAt });
+    event('wake', t.spec.id, { wake });
+  }
+  function finish(t, status, reason, result = '') {
+    const evidence = t.runId && status === 'done' ? readRun(t.runId).resultFile : ledger;
+    const report = [t.spec.id + ' · ' + status + ' · ' + compact(result || t.lastEvidence || reason), 'Evidence ' + evidence,
+      'Risk ' + (status === 'done' ? 'none observed' : reason) + ' · ' + (status === 'done' ? 'ack' : 'Review evidence before retry, revise or abandon')].join('\n');
+    event(status, t.spec.id, { status, reason, report, summary: compact(result || t.lastEvidence || reason), endedAt: new Date().toISOString(), reportCursor: state.cursor + 1, intent: null });
+    notify(t);
+    return wakeTask(t);
+  }
+  function reserve(t, type, reason, baseline = t.baseline) {
+    const intent = { id: randomUUID(), parent: t.runId, type, reason, previous:t.spent };
+    const nudges = type === 'nudge' ? [...(t.nudges || []), reason] : t.nudges || [];
+    event(type, t.spec.id, { intent, baseline, nudges, status: 'dispatching', retries: (t.retries || 0) + Number(type === 'retry') });
+  }
+  async function dispatch(t) {
+    const { spec: s, intent: i } = t;
+    if (!runs.has(i.id)) {
+      if (i.parent && readRun(i.parent).stale) return finish(t,'blocked','stale');
+      const opts = { runId: i.id, runMode: 'async', supervised: true };
+      if (s.budget) opts.beforeStart = (next,promptBytes) => {
+        const spent = {tokens:0,credits:0,...i.previous};
+        if (i.parent) {
+          const prev = readRun(i.parent);
+          const cost = runCost(prev,fs.statSync(prev.promptFile).size,prev.outputBytes ?? 0);
+          spent.tokens += cost.tokens; spent.credits += cost.credits;
+        }
+        event('budget-check',s.id,{spent});
+        if (exceeds(s.budget,spent,runCost(next,promptBytes,0))) throw Error('budget');
+      };
+      if (i.type === 'nudge') {
+        const instruction = i.reason === 'drift-scope' ? 'Stay within allowed paths ' + JSON.stringify(s.allowedPaths)
+          : i.reason === 'gate' ? 'Review your result and satisfy the original acceptance gate ' + JSON.stringify(s.gate)
+          : 'Resume the original task and report concrete progress.';
+        await nudgeRun(i.parent, instruction, opts);
+      } else await startRun({ mode:i.parent ? readRun(i.parent).mode : undefined, agent:s.agent, model:s.model, effort:s.effort, prompt:[s.prompt,
+        s.allowedPaths && 'Allowed paths: ' + JSON.stringify(s.allowedPaths), s.planSteps && 'Plan: ' + JSON.stringify(s.planSteps)].filter(Boolean).join('\n'),
+        cwd:s.cwd, title:s.title, taskId:s.id, wakeRequested:s.wakeRequested, originSessionId:s.originSessionId,
+        timeoutMs:s.timeoutMs, parentId:i.parent }, opts);
+    }
+    const r = readRun(i.id);
+    event('attach', s.id, { runId:i.id, status:'running', intent:null, progress:null, promptBytes:fs.statSync(r.promptFile).size });
+  }
+  async function inspect(t) {
+    const s = t.spec, id = s.id;
+    const gitState = async () => {
+      try { return await changes(s.cwd); } catch (e) {
+        if (s.allowedPaths) throw Error('cannot verify allowedPaths using Git');
+        return { files:{}, stat:'' };
+      }
+    };
+    if (t.status === 'pending') {
+      if (s.deps?.some(d => tasks.get(d)?.status === 'blocked')) return finish(t,'blocked','dependency');
+      if (state.paused || s.deps?.some(d => tasks.get(d)?.status !== 'done')) return;
+      const baseline = (await gitState()).files;
+      if (s.runId) event('attach',id,{baseline,runId:s.runId,status:'running',retries:0,nudges:[]});
+      else reserve(t, 'start', 'dependencies ready', baseline);
+    }
+    if (t.intent) {
+      if (!state.paused) await dispatch(t);
+      else if (t.intent.type === 'nudge') stopRun(t.intent.parent);
+      return;
+    }
+    let observed;
+    try { observed = readRun(t.runId); }
+    catch { if (!t.unavailable) event('unavailable',id,{unavailable:true}); return; }
+    if (t.unavailable) event('available',id,{unavailable:false});
+    const r = observed;
+    if (r.stale) return finish(t,'blocked','stale',r.error);
+    if (t.stopReason) {
+      if (active(r.status)) { stopRun(r.id); return; }
+      return finish(t,'blocked',t.stopReason);
+    }
+    const { progress:p, reason, evidence } = observe(t,r,logView(r),await gitState());
+    if (JSON.stringify(p) !== JSON.stringify(t.progress)) {
+
+      event('progress',id,{progress:p});
+    }
+    function block(why) {
+      if (!active(r.status)) return finish(t,'blocked',why);
+      event('stop',id,{stopReason:why});
+      stopRun(r.id);
+    }
+    if (reason) {
+      if (['forbidden-action','budget','loop'].includes(reason)) return block(reason);
+      if (r.status === 'stopped') return finish(t,'blocked','stopped');
+      if (!t.nudges.includes(reason)) {
+        event(reason,id,{lastEvidence:evidence});
+        reserve(t,'nudge',reason);
+        return;
+      }
+      if (reason === 'stall' || !active(r.status)) return block(reason);
+    }
+    if (active(r.status)) return;
+    if (r.status !== 'completed') {
+      if (['failed','timeout'].includes(r.status) && t.retries < (s.maxRetries ?? 1)) reserve(t,'retry',r.status);
+      else await finish(t,'blocked',r.status,r.error);
+      return;
+    }
+    const result = fs.readFileSync(r.resultFile,'utf8');
+    if (s.gate && t.status !== 'review') event('review',id,{status:'review'});
+    let pass = true;
+    if (s.gate?.cmd) {
+      try { await promisify(exec)(s.gate.cmd,{ cwd:s.cwd, timeout:30000, windowsHide:true }); } catch { pass = false; }
+    } else if (s.gate) {
+      const check = "process.exit(new RegExp(process.argv[1]).test(require('node:fs').readFileSync(process.argv[2],'utf8')) ? 0 : 1)";
+      try { await promisify(execFile)(process.execPath,['-e',check,'--',s.gate.regex,r.resultFile],{timeout:5000,windowsHide:true}); }
+      catch { pass = false; }
+    }
+    if (s.gate) event('gate',id,{gatePassed:pass});
+    if (pass) await finish(t,'done','completed',result);
+    else if (!t.nudges.includes('gate')) reserve(t,'nudge','gate');
+    else await finish(t,'blocked','gate');
+  }
+  const signalled = new Set();
+  function tick(only) {
+    for (const [id,t] of tasks) {
+      if ((only && only !== id) || closing || busy.has(id)) continue;
+      if (t.report) {
+        notify(t);
+        if (!t.wake && (t.spec.wakeRequested || t.spec.originSessionId)) {
+          busy.add(id);
+          wakeTask(t).catch(e => console.warn('[agent-bridge] wake receipt unavailable:', e.code || e.name))
+            .finally(() => busy.delete(id));
+        }
+        continue;
+      }
+      busy.add(id);
+      inspect(t).catch(e => {
+        const msg = compact(e.message);
+        let bound;
+        for (const candidate of [t.intent?.id, t.runId].filter(Boolean)) {
+          try { bound = readRun(candidate); break; } catch { /* unbound dispatch */ }
+        }
+        if (bound && active(bound.status)) {
+          event('stop',id,{runId:bound.id,stopReason:msg,intent:null});
+          stopRun(bound.id);
+        } else return finish(t,'blocked',msg);
+      }).finally(() => {
+        busy.delete(id);
+        if (signalled.delete(id)) tick(id);
+      });
+    }
+  }
+  const key = randomUUID(), startedAt = new Date().toISOString();
+  const info = () => ({ online:true, paused:state.paused, pid:process.pid, startedAt });
+  const view = t => ({ id:t.spec.id, title:compact(t.spec.title), status:t.status, unavailable:!!t.unavailable, runId:t.runId, retries:t.retries || 0,
+    workState:t.report ? 'result_available' : t.intent?.parent ? 'recovering' : t.status === 'pending' && t.spec.deps?.length ? 'waiting_for_children' : 'working' });
+  async function handle(method,args) {
+    if (closing && (['post','resume','pause'].includes(method) || method === 'runtime' && ['startRun','steerRun','nudgeRun'].includes(args[0]))) throw Error('daemon draining');
+    switch (method) {
+      case 'terminal': {
+        const t = [...tasks.values()].find(t => !t.report && (t.runId === args || t.intent?.id === args));
+        if (t) {
+          if (busy.has(t.spec.id)) signalled.add(t.spec.id);
+          else setImmediate(() => tick(t.spec.id));
+        }
+        return { ok:true };
+      }
+      case 'runtime': {
+        const [name, ...params] = args;
+        if (!publicMethods.has(name)) throw Error('unknown runtime method');
+        return runtime[name](...params);
+      }
+      case 'wakeReceipt': return wakeReceipt(...args);
+      case 'sessions': return listSessions();
+      case 'state': return { ...runtime.dockState(args ?? 24), supervisor:state.paused ? 'paused' : 'online' };
+      case 'ping': return info();
+      case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
+      case 'post': {
+        if (tasks.has(args?.id)) return view(tasks.get(args.id));
+        validate(args,tasks);
+        event('post',args.id,{spec:args,status:'pending',startedAt:new Date().toISOString()});
+        setImmediate(() => tick(args.id));
+        return view(tasks.get(args.id));
+      }
+      case 'progress': {
+        if (args && !tasks.has(args)) throw Error('unknown task');
+        const selected = args ? [tasks.get(args)] : Array.from(tasks.values()).filter(t => !t.report);
+        return { ...info(), progress:selected.filter(t => t.progress).map(t => ({taskId:t.spec.id,...t.progress})) };
+      }
+      case 'report': {
+        if (!Number.isSafeInteger(args) || args < 0) throw Error('invalid cursor');
+        const rows = [...tasks.values()].filter(t => !t.acked && t.reportCursor > args).sort((a,b) => a.reportCursor-b.reportCursor);
+        const page = rows.slice(0,6);
+        return { cursor:page.at(-1)?.reportCursor ?? args, more:rows.length > page.length, reports:page.map(t => t.report) };
+      }
+      case 'ack': {
+        if (typeof args === 'string' ? !tasks.has(args) : !Number.isSafeInteger(args) || args < 0 || args > state.cursor) throw Error('invalid task or cursor');
+        let acknowledged = 0;
+        for (const [id,t] of tasks) if (t.report && !t.acked && (id === args || t.reportCursor <= (typeof args === 'number' ? args : 0))) {
+          event('ack',id,{acked:true}); notify(t); acknowledged++;
+        }
+        return { acknowledged };
+      }
+      case 'pause': case 'resume': event(method,null,{}); return info();
+      case 'stop': {
+        const draining = busy.size > 0 || runtime.drainingRuns().length > 0;
+        if (!closing) {
+          closing = true;
+          // Let admitted children and wake deliveries finish before releasing discovery.
+          const drain = setInterval(async () => {
+            if (busy.size || runtime.drainingRuns().length || runtime.recoveringWakes.size) return;
+            clearInterval(drain);
+            await shutdownAll().catch(() => {});
+            fs.unlinkSync(endpoint);
+            process.exit(0);
+          },100);
+        }
+        return { stopping:true, draining };
+      }
+      default: throw Error('unknown method');
+    }
+  }
+  const server = http.createServer(async (req,res) => {
+    res.setHeader('content-type','application/json');
+    try {
+      if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(403); return res.end('{}'); }
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && url.pathname === '/state') {
+        const hours = Number(url.searchParams.get('hours') ?? 24);
+        return res.end(JSON.stringify(await handle('state', Number.isFinite(hours) ? hours : 24)));
+      }
+      if (req.method === 'GET' && url.pathname === '/progress') {
+        return res.end(JSON.stringify(await handle('progress', url.searchParams.get('taskId'))));
+      }
+      if (req.method !== 'POST' || url.pathname !== '/rpc') { res.writeHead(404); return res.end('{}'); }
+      req.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 16*1024*1024) throw Error('request too large'); }
+      const {method,args} = JSON.parse(body);
+      res.end(JSON.stringify(await handle(method,args)));
+    } catch (e) { res.writeHead(400); res.end(JSON.stringify({error:compact(e.message)})); }
+  });
+  await new Promise((ok,fail) => server.once('error',fail).listen(0,'127.0.0.1',ok));
+  runtime.onTerminal(id => handle('terminal', id));
+  runtime.recoverRuns();
+  atomic(endpoint,JSON.stringify({port:server.address().port,pid:process.pid,startedAt,key}));
+  tick();
+  setInterval(() => { expireSessions(); tick(); }, 1500);
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === self) daemon().catch(e => {
+  if (e.code !== 'EADDRINUSE') { console.error(compact(e.message)); process.exitCode = 1; }
+});

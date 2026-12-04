@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (2026-12-04)
+
+- Run CLI children, pooled ACP turns and supervision in one daemon. Replay run, task, report, inbox and wake state from a single journal. Retain the v0.2 tool, CLI, MCP and Host follow-up interfaces.
+
 ## 0.2.0 (2026-12-04)
 
 - Wake the originating DSH Lead turn when a delegated run or supervised task finishes. Retain the notification inbox when the Host is offline.

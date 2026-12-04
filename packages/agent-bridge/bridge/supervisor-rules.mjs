@@ -24,18 +24,6 @@ export async function changes(cwd) {
   return { files: Object.fromEntries(entries), stat: compact(diff.trimEnd().split('\n').at(-1)) };
 }
 
-export function tail(file) {
-  if (!fs.existsSync(file)) return { bytes: 0, mtime: 0, lines: [] };
-  const fd = fs.openSync(file, 'r');
-  try {
-    const { size: bytes, mtimeMs: mtime } = fs.fstatSync(fd);
-    const buf = Buffer.alloc(Math.min(bytes, 128 * 1024));
-    const length = fs.readSync(fd, buf, 0, buf.length, bytes - buf.length);
-    const lines = buf.toString('utf8', 0, length).split(/[\r\n]+/).filter(Boolean).slice(-200);
-    return { bytes, mtime, lines };
-  } finally { fs.closeSync(fd); }
-}
-
 export function runCost(run, promptBytes, outputBytes) {
   return { tokens:run.usage?.totalTokens ?? Math.ceil((promptBytes + outputBytes) / 4),
     credits:run.usage?.aiCredits ?? run.estimatedCredits ?? 0 };

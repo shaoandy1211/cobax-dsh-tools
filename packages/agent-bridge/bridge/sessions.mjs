@@ -1,95 +1,189 @@
 import { spawn } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
-import readline from 'node:readline';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { acpClient, findCopilot, findKimi, findOpencode } from './runtime.mjs';
+import { sessionKey } from './paths.mjs';
+import { append } from './state.mjs';
 
-export const dataDir = path.resolve(process.env.DSH_AGENT_BRIDGE_HOME || process.env.AGENT_BRIDGE_DATA_DIR || path.join(os.homedir(), '.dsh-agent-bridge'));
+const pool = new Map();
+const ttl = Number(process.env.AGENT_BRIDGE_SESSION_TTL_MS || 30 * 60_000);
+if (!Number.isFinite(ttl) || ttl <= 0) throw new Error('invalid session TTL');
 
-export function sessionKey({ agent, cwd = process.cwd(), model = null }) {
-  if (!['kimi', 'copilot', 'opencode'].includes(agent)) throw new Error('unsupported ACP agent: ' + agent);
-  const dir = fs.realpathSync.native(path.resolve(cwd));
-  return JSON.stringify([agent, process.platform === 'win32' ? dir.toLowerCase() : dir, model || null]);
+
+function info(s) {
+  const { key, agent, cwd, model, sessionId, pid, lastActivity, usage, dead } = s;
+  return { key, agent, cwd, model, sessionId, pid, hostPid: process.pid, busy: !!s.active, lastActivity, usage, dead };
 }
 
-// The private data directory supplies an unguessable, user-scoped pipe name.
-// Publish its random component atomically even when two workers start together.
-export function endpoint(create = false) {
-  if (process.platform !== 'win32') {
-    if (create) fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    return path.join(dataDir, 'sessions.sock');
-  }
-  const file = path.join(dataDir, 'sessions.endpoint');
-  if (create && !fs.existsSync(file)) {
-    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const tmp = file + '.' + crypto.randomUUID();
-    fs.writeFileSync(tmp, crypto.randomUUID(), { mode: 0o600 });
-    try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    finally { fs.unlinkSync(tmp); }
-  }
-  return '\\\\.\\pipe\\dsh-agent-bridge-' + fs.readFileSync(file, 'utf8');
+async function request(s, method, params, timeoutMs) {
+  const reply = await s.client.request(method, params, timeoutMs);
+  if (reply.__timeout) throw Object.assign(new Error(method + ' timed out'), { code: 'ETIMEDOUT' });
+  if (reply.__closed) throw new Error(s.agent + ' ACP disconnected during ' + method);
+  if (reply.error) throw Object.assign(new Error(method + ': ' + reply.error.message), { code: reply.error.code });
+  return reply.result;
 }
 
-function connect(address) {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection(address);
-    socket.once('error', reject);
-    socket.once('connect', () => resolve(socket));
+function launch(key) {
+  const [agent, cwd, model] = JSON.parse(key);
+  let command, args;
+  if (agent === 'copilot') {
+    const { payload, loader } = findCopilot();
+    command = payload || process.execPath;
+    args = payload ? ['--acp'] : [loader, '--acp'];
+  } else {
+    const binary = agent === 'kimi' ? findKimi() : agent === 'opencode' && findOpencode();
+    if (!binary) throw new Error(agent + ' CLI not found');
+    command = binary.path;
+    args = ['acp'];
+  }
+  const child = spawn(command, args, { cwd, windowsHide: true, stdio: 'pipe', env: { ...process.env, DSH_AGENT_BRIDGE_WORKER:'1' } });
+  const s = { agent, cwd, model, key, child, pid: child.pid, dead: false, sessionId: null,
+    lastActivity: Date.now(), usage: null, tail: Promise.resolve(), turns: new Map() };
+  child.once('exit', () => { s.dead = true; });
+  s.exited = new Promise(resolve => child.once('close', () => { s.dead = true; resolve(); }));
+  s.client = acpClient(child, 45_000, {
+    onUpdate({ sessionId, update }) {
+      if (sessionId !== s.sessionId || !update) return;
+      s.lastActivity = Date.now();
+      if (update.sessionUpdate === 'usage_update') s.usage = update;
+      s.active?.onEvent(update);
+    },
+    onRequest(method, params) {
+      if (method !== 'session/request_permission') return;
+      const options = params.options || [];
+      const allow = s.active && !s.active.cancelled && params.sessionId === s.sessionId
+        ? options.find(o => o.kind === 'allow_once') || options.find(o => o.kind === 'allow_always') : null;
+      const outcome = allow ? { outcome: 'selected', optionId: allow.optionId } : { outcome: 'cancelled' };
+      append({ type: 'permission', patch: {
+        at: new Date().toISOString(), agent, sessionId: s.sessionId, turnId: s.active?.id,
+        toolCallId: params.toolCall?.toolCallId, kind: params.toolCall?.kind, outcome,
+      } });
+      return { outcome };
+    },
   });
+  s.ready = (async () => {
+    try {
+      await request(s, 'initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-agent-bridge', version: '0.3' } });
+      const result = await request(s, 'session/new', { cwd, mcpServers: [] });
+      s.sessionId = result.sessionId;
+      if (!s.sessionId) throw new Error('session/new returned no sessionId');
+      s.defaultMode = s.mode = result.modes?.currentModeId;
+      const opt = result.configOptions?.find(o => o.category === 'model');
+      if (model && (opt?.currentValue ?? result.models?.currentModelId) !== model) {
+        if (opt) await request(s, 'session/set_config_option', { sessionId: s.sessionId, configId: opt.id, value: model });
+        else await request(s, 'session/set_model', { sessionId: s.sessionId, modelId: model });
+      }
+    } catch (e) { await terminate(s); throw e; }
+  })();
+  return s;
 }
 
-async function call(method, params, onEvent) {
-  const start = method === 'ensure';
-  let socket;
-  try { socket = await connect(endpoint(start)); }
-  catch (e) {
-    if (!['ENOENT', 'ECONNREFUSED'].includes(e.code)) throw e;
-    if (!start) {
-      if (method === 'list' || method === 'shutdown') return [];
-      if (method === 'cancel' || method === 'close') return false;
-      throw new Error('session host is offline');
+async function terminate(s) {
+  if (!s.dead && s.child.pid) {
+    if (process.platform === 'win32') {
+      const kill = spawn('taskkill', ['/PID', String(s.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      await new Promise(resolve => { kill.once('error', resolve); kill.once('close', resolve); });
     }
-    const child = spawn(process.execPath, [fileURLToPath(new URL('./session-host.mjs', import.meta.url))], {
-      detached: true, windowsHide: true, stdio: 'ignore', env: { ...process.env, AGENT_BRIDGE_DATA_DIR: dataDir },
-    });
-    let launchError;
-    child.on('error', error => { launchError = error; });
-    child.unref();
-    for (let i = 0; i < 100 && !socket; i++) {
-      await delay(50);
-      if (launchError) throw launchError;
-      try { socket = await connect(endpoint()); }
-      catch (err) { if (!['ENOENT', 'ECONNREFUSED'].includes(err.code)) throw err; }
-    }
-    if (!socket) throw new Error('session host did not start');
+    if (!s.dead) s.child.kill('SIGKILL');
   }
-  // Never replay a request after a successful connection: a prompt may already be running.
-  return new Promise((resolve, reject) => {
-    const events = [];
-    socket.on('error', reject);
-    socket.on('close', () => reject(new Error('session host disconnected')));
-    readline.createInterface({ input: socket }).on('line', line => {
-      try {
-        const msg = JSON.parse(line);
-        if ('event' in msg) { events.push(msg.event); onEvent?.(msg.event); return; }
-        if (msg.error) throw Object.assign(new Error(msg.error), { code: msg.code });
-        resolve(method === 'prompt' ? { ...msg.result, events } : msg.result);
-      } catch (e) { reject(e); }
-      socket.destroy();
-    });
-    socket.write(JSON.stringify({ method, params }) + '\n');
-  });
+  await s.exited;
 }
 
-export function ensureSession(spec) { return call('ensure', { key: sessionKey(spec) }); }
-export function promptSession(key, text, { onEvent, timeoutMs, turnId, mode } = {}) {
-  return call('prompt', { key, text, timeoutMs, turnId, mode }, onEvent);
+async function ensure(key) {
+  let s = pool.get(key);
+  if (s?.closing) { await s.closing; return ensure(key); }
+  if (!s || s.dead) { s = launch(key); pool.set(key, s); }
+  await s.ready;
+  s.lastActivity = Date.now();
+  return info(s);
 }
-export function cancelSession(key, turnId) { return call('cancel', { key, turnId }); }
-export function closeSession(key) { return call('close', { key }); }
-export function listSessions() { return call('list', {}); }
-export function shutdownAll() { return call('shutdown', {}); }
+
+function prompt(s, p, onEvent) {
+  if (!s || s.dead || s.closing) throw new Error('session is closed');
+  const id = p.turnId || randomUUID();
+  if (s.turns.has(id)) throw new Error('turn already submitted');
+  const skipped = Promise.withResolvers();
+  const turn = { id, cancelled: false, skip: () => skipped.resolve({ finalText: '', usage: null, stopReason: 'cancelled' }) };
+  s.turns.set(id, turn);
+  const done = s.tail.then(async () => {
+    await s.ready;
+    const result = { finalText: '', stopReason: 'cancelled', usage: null };
+    if (turn.cancelled) return result;
+    if (s.closing || s.dead) throw new Error('session closed before turn started');
+    s.active = turn;
+    turn.onEvent = event => {
+      if (event.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text') result.finalText += event.content.text;
+      if (event.sessionUpdate === 'usage_update') result.usage = event;
+      onEvent(event);
+    };
+    const sessionId = s.sessionId;
+    const mode = p.mode === 'plan' ? 'plan' : s.defaultMode;
+    if (s.agent === 'opencode' && mode !== s.mode) {
+      if (!mode) throw new Error('cannot restore ACP default mode');
+      await request(s, 'session/set_mode', { sessionId, modeId: mode });
+      s.mode = mode;
+    }
+    if (turn.cancelled) return result;
+    turn.sent = true;
+    const reply = await request(s, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: p.text }] }, p.timeoutMs ?? 900_000);
+    if (!reply?.stopReason) throw new Error('session/prompt returned no stopReason');
+    return { ...result, stopReason: reply.stopReason, usage: reply.usage ?? result.usage };
+  }).catch(async e => {
+    // A timed-out request may still be executing. Retire its process before admitting another turn.
+    if (e.code === 'ETIMEDOUT') await terminate(s);
+    throw e;
+  }).finally(() => {
+    s.turns.delete(id);
+    if (s.active === turn) s.active = null;
+    s.lastActivity = Date.now();
+  });
+  s.tail = done.catch(() => {});
+  turn.done = done;
+  return Promise.race([done, skipped.promise]);
+}
+
+async function cancel(s, id) {
+  const turn = id ? s?.turns.get(id) : s?.active;
+  if (!turn) return false;
+  turn.cancelled = true;
+  if (!turn.sent) { turn.skip(); return true; }
+  s.client.notify('session/cancel', { sessionId: s.sessionId });
+  const timer = setTimeout(() => { terminate(s).catch(() => {}); }, 5000);
+  try { await turn.done; } finally { clearTimeout(timer); }
+  return true;
+}
+
+function close(s) {
+  if (!s) return false;
+  return s.closing ??= (async () => {
+    for (const turn of s.turns.values()) turn.cancelled = true;
+    await s.ready.catch(() => {});
+    await cancel(s).catch(() => {});
+    if (!s.dead) {
+      try { await request(s, 'session/close', { sessionId: s.sessionId }, 2000); }
+      finally { await terminate(s); }
+    }
+    return true;
+  })().catch(e => {
+    if (s.dead && (e.code === -32601 || e.code === 'ETIMEDOUT')) return true;
+    throw e;
+  }).finally(() => { if (pool.get(s.key) === s) pool.delete(s.key); });
+}
+
+export const listSessions = () => [...pool.values()].map(info);
+export const ensureSession = spec => ensure(sessionKey(spec));
+export const cancelSession = (key, id) => cancel(pool.get(key), id);
+export const closeSession = key => close(pool.get(key));
+export const shutdownAll = () => Promise.all([...pool.values()].map(close));
+export async function promptSession(key, text, { onEvent, ...options } = {}) {
+  const events = [];
+  const result = await prompt(pool.get(key), { text, ...options }, event => {
+    events.push(event);
+    onEvent?.(event);
+  });
+  return { ...result, events };
+}
+export function expireSessions() {
+  for (const s of pool.values()) {
+    if (!s.turns.size && Date.now() - s.lastActivity >= ttl) close(s).catch(() => {});
+  }
+}

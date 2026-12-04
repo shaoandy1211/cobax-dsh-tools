@@ -12,9 +12,7 @@
 import { startWakeHost } from './bridge/wake-host.mjs'
 import { leadOrigin } from './bridge/wake.mjs'
 import http from 'node:http'
-import fs from 'node:fs'
 import { POLICY } from './bridge/delegation-policy.mjs'
-import { dataDir } from './bridge/sessions.mjs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -22,66 +20,8 @@ export const inject = ['tools', 'systemPrompt']
 
 const DEFAULT_BRIDGE = fileURLToPath(new URL('./bridge/bridge.mjs', import.meta.url))
 const DEFAULT_USAGE = fileURLToPath(new URL('./bridge/usage.mjs', import.meta.url))
-const RUNS_DIR = path.join(dataDir, 'runs')
-
 function json(value) {
   return JSON.stringify(value, null, 2)
-}
-
-function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
-}
-
-function readTailLine(file, max = 180) {
-  try {
-    const fd = fs.openSync(file, 'r')
-    let text
-    try {
-      const size = fs.fstatSync(fd).size, buf = Buffer.alloc(Math.min(4096, size))
-      text = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, size - buf.length))
-    } finally { fs.closeSync(fd) }
-    const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
-    const last = lines.length > 0 ? lines[lines.length - 1] : ''
-    return last.length > max ? last.slice(0, max) + '…' : last
-  } catch { return '' }
-}
-
-function listRuns() {
-  let names = []
-  try { names = fs.readdirSync(RUNS_DIR) } catch { return [] }
-  const runs = []
-  for (const name of names) {
-    const record = readJson(path.join(RUNS_DIR, name, 'record.json'))
-    if (record) runs.push(record)
-  }
-  return runs
-}
-
-function buildList(includeFinishedHours = 24) {
-  const runs = listRuns()
-  const cutoff = Date.now() - includeFinishedHours * 3600_000
-  for (const run of runs) {
-    if (run.status === 'running') run.lastLine = readTailLine(run.outputFile)
-  }
-  const live = runs
-    .filter((run) => run.status === 'running' || run.status === 'queued')
-    .sort((a, b) => Date.parse(a.startedAt || 0) - Date.parse(b.startedAt || 0))
-  const finished = runs
-    .filter((run) => run.status !== 'running' && run.status !== 'queued')
-    .filter((run) => !run.endedAt || Date.parse(run.endedAt) >= cutoff)
-    .sort((a, b) => Date.parse(b.endedAt || b.startedAt || 0) - Date.parse(a.endedAt || a.startedAt || 0))
-  return {
-    live,
-    finished,
-    summary: {
-      active: live.length,
-      completed: runs.filter((run) => run.status === 'completed').length,
-      failed: runs.filter((run) => run.status === 'failed' || run.status === 'timeout').length,
-      aiCredits: Math.round(runs.reduce((sum, run) => sum + (run.usage?.aiCredits || 0), 0) * 100) / 100,
-      estimatedCredits: Math.round(runs.reduce((sum, run) => sum + (run.estimatedCredits || 0), 0) * 100) / 100,
-    },
-    generatedAt: new Date().toISOString(),
-  }
 }
 
 function textTool(name, description, parameters, execute, { concurrencySafe = true } = {}) {
@@ -233,7 +173,7 @@ export function apply(ctx, config) {
       return json({
         runId: started.runId,
         status: started.record?.status ?? 'completed',
-        result: await readResult(bridge, started.runId),
+        result: await bridge.resultText(started.runId),
         record: started.record,
       })
     },
@@ -246,7 +186,7 @@ export function apply(ctx, config) {
     async (args) => {
       const bridge = await loadBridge()
       const record = await bridge.waitRun(args.runId, { timeoutMs: args?.timeoutMs ?? 300000 })
-      return json({ record, result: await readResult(bridge, args.runId) })
+      return json({ record, result: await bridge.resultText(args.runId) })
     },
   )))
 
@@ -256,7 +196,7 @@ export function apply(ctx, config) {
     { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
     async (args) => {
       const bridge = await loadBridge()
-      return json(bridge.readRun(args.runId))
+      return json(await bridge.readRun(args.runId))
     },
   )))
 
@@ -266,7 +206,7 @@ export function apply(ctx, config) {
     { type: 'object', properties: { includeFinishedHours: { type: 'number', description: 'Include runs finished within this many hours, default 24.' } } },
     async (args) => {
       const bridge = await loadBridge()
-      return json(bridge.runTree({ includeFinishedHours: args?.includeFinishedHours ?? 24 }))
+      return json(await bridge.runTree({ includeFinishedHours: args?.includeFinishedHours ?? 24 }))
     },
   )))
 
@@ -276,7 +216,7 @@ export function apply(ctx, config) {
     { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
     async (args) => {
       const bridge = await loadBridge()
-      return json(bridge.stopRun(args.runId))
+      return json(await bridge.stopRun(args.runId))
     },
     { concurrencySafe: false },
   )))
@@ -294,33 +234,7 @@ export function apply(ctx, config) {
     },
     async (args) => {
       const bridge = await loadBridge()
-      const record = bridge.readRun(args?.runId)
-      const maxLines = Math.max(1, Math.min(200, Number(args?.lines) || 40))
-      const pidAlive = record.pid ? (() => {
-        try { process.kill(Number(record.pid), 0); return true } catch { return false }
-      })() : null
-      let tail = '<output not available yet>'
-      try {
-        const text = fs.readFileSync(record.outputFile, 'utf8')
-        const lines = text.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim().length > 0)
-        tail = lines.slice(-maxLines).join('\n')
-      } catch { /* keep placeholder */ }
-      const started = record.startedAt ? Date.parse(record.startedAt) : NaN
-      const ended = record.endedAt ? Date.parse(record.endedAt) : Date.now()
-      const elapsed = Number.isFinite(started) ? ((ended - started) / 60000).toFixed(1) + ' min' : '?'
-      let result = ''
-      try { result = fs.readFileSync(record.resultFile, 'utf8').trim() } catch { /* no result yet */ }
-      const stale = record.status === 'running' && pidAlive === false
-      return [
-        `run ${record.id} · ${record.agent}${record.model ? ' · ' + record.model : ''} · ${record.status} · ${elapsed} elapsed`
-          + (record.outputBytes !== undefined ? ` · ${record.outputBytes} bytes streamed` : '')
-          + (record.lastOutputAt ? ` · last output ${record.lastOutputAt}` : ''),
-        `title: ${record.title ?? '-'} · cwd: ${record.cwd ?? '-'} · pid: ${record.pid ?? '-'}${pidAlive === true ? ' (alive)' : pidAlive === false ? ' (not alive)' : ''}`,
-        stale ? 'STALE: run status is running but its worker pid is gone — stop it and re-dispatch (agent_stop / agent_steer will not revive it).' : '',
-        result ? `result (${result.length} chars):\n${result.length > 4000 ? result.slice(0, 4000) + '\n…[truncated]' : result}` : '',
-        `--- output tail (${maxLines} lines) ---`,
-        tail,
-      ].filter(Boolean).join('\n')
+      return bridge.tailRun(args)
     },
   )))
 
@@ -338,31 +252,7 @@ export function apply(ctx, config) {
     },
     async (args) => {
       const bridge = await loadBridge()
-      const record = bridge.readRun(args?.runId)
-      if (record.status !== 'running' && record.status !== 'queued') {
-        return json({ error: 'run is not running; start a fresh agent_run instead', record })
-      }
-      let originalPrompt = ''
-      try { originalPrompt = fs.readFileSync(record.promptFile, 'utf8') } catch { /* fall back to empty */ }
-      const stopped = bridge.stopRun(args.runId)
-      const prompt = [
-        originalPrompt,
-        '',
-        '## 监督纠偏指令（Lead 中途追加，必须优先遵守）',
-        String(args.extraInstructions ?? ''),
-      ].join('\n')
-      const started = await bridge.startRun({
-        agent: record.agent,
-        model: record.model ?? undefined,
-        effort: record.effort ?? undefined,
-        cwd: record.cwd ?? undefined,
-        title: args?.title ?? record.title ?? undefined,
-        wakeRequested: record.wakeRequested, originSessionId: record.originSessionId,
-        parentId: record.parentId ?? undefined,
-        prompt,
-        runMode: 'async',
-      })
-      return json({ stopped, newRunId: started.runId, record: started.record })
+      return json(await bridge.steerRun(args))
     },
     { concurrencySafe: false },
   )))
@@ -399,8 +289,8 @@ export function apply(ctx, config) {
     },
     async (args) => {
       const bridge = await loadBridge()
-      if (args?.action === 'ack') return json(bridge.ackNotifications(args?.runId ?? 'all'))
-      const items = bridge.listNotifications({ unreadOnly: args?.unreadOnly !== false, limit: args?.limit ?? 30 })
+      if (args?.action === 'ack') return json(await bridge.ackNotifications(args?.runId ?? 'all'))
+      const items = await bridge.listNotifications({ unreadOnly: args?.unreadOnly !== false, limit: args?.limit ?? 30 })
       return items.length ? json(items) : 'no unread notifications'
     },
   )))
@@ -417,14 +307,10 @@ export function apply(ctx, config) {
   )))
 
   return ctx.effect(() => {
-    let progressCache, progressAt = 0
-    const latestProgress = () => {
-      if (!progressCache || Date.now() - progressAt >= 5000) {
-        progressAt = Date.now()
-        progressCache = loadSupervisor().then(m => m.peekSupervisor('progress')).catch(() => ({online:false}))
-      }
-      return progressCache
-    }
+    const latestProgress = async () => (await loadSupervisor()).taskProgress()
+    // An explicit stop removes discovery. A hard kill leaves it for the Host to recover.
+    const watchdog = setInterval(() => loadSupervisor().then(m => m.reviveDaemon()).catch(() => {}), 1500)
+    loadSupervisor().then(m => m.ensureSupervisor()).catch(e => console.warn('[agent-bridge] daemon:', e.message))
     const usageCache = { at: 0, value: null }
     const usageSnapshot = async () => {
       if (usageCache.value && Date.now() - usageCache.at < 60_000) return usageCache.value
@@ -458,17 +344,9 @@ export function apply(ctx, config) {
         if (req.method !== 'GET') return sendJson(res, 405, { error:'GET required' })
         if (url.pathname === '/supervisor') return sendJson(res, 200, await (await loadSupervisor()).peekSupervisor('status'))
         if (url.pathname === '/progress') return sendJson(res, 200, await latestProgress())
-        if (url.pathname === '/list') {
+        if (url.pathname === '/list' || url.pathname === '/state') {
           const hours = Number(url.searchParams.get('hours') ?? 24)
-          const list = buildList(Number.isFinite(hours) ? hours : 24)
-          const state = await latestProgress()
-          const progress = new Map(state.progress?.map(p => [p.runId,p.detail]))
-          const summarize = (await loadSupervisor().catch(() => null))?.progressSummary
-          for (const run of list.live) {
-            if (run.lastLine) run.lastLine = summarize?.(run.lastLine) || ''
-            run.progress = progress.get(run.id) || run.lastLine || 'Waiting for output'
-          }
-          return sendJson(res, 200, { ...list, supervisor:state.online ? (state.paused ? 'paused' : 'online') : 'offline' })
+          return sendJson(res, 200, await (await loadSupervisor()).call('state', Number.isFinite(hours) ? hours : 24))
         }
         if (url.pathname === '/usage') return sendJson(res, 200, await usageSnapshot())
         return sendJson(res, 404, { error: 'not found' })
@@ -479,18 +357,9 @@ export function apply(ctx, config) {
     server.on('error', (error) => console.error('[agent-bridge] ' + (error?.message ?? error)))
     server.listen(port, '127.0.0.1')
     return () => {
+      clearInterval(watchdog)
       try { server.close() } catch { /* already closed */ }
       for (const dispose of disposers) { try { dispose() } catch { /* already released */ } }
     }
   })
-}
-
-async function readResult(bridge, runId) {
-  try {
-    const record = bridge.readRun(runId)
-    const text = fs.readFileSync(record.resultFile, 'utf8')
-    return text.length > 12000 ? text.slice(0, 12000) + '\n…[truncated]' : text
-  } catch (error) {
-    return `<result unavailable: ${error?.message ?? String(error)}>`
-  }
 }

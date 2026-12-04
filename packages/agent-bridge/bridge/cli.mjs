@@ -3,7 +3,7 @@
 import {
   listModels, startRun, waitRun, readRun, runTree, stopRun, listNotifications, ackNotifications, agentStatus, runMcpServer, accountUsage, version,
 } from './bridge.mjs';
-import { listSessions } from './sessions.mjs';
+
 import fs from 'node:fs';
 import * as supervisor from './supervisor.mjs';
 
@@ -75,7 +75,7 @@ async function main() {
       ].join('\n'));
       return;
     case 'agents':
-      out(agentStatus());
+      out(await agentStatus());
       return;
     case 'supervisor': {
       const [action = 'status', arg] = rest;
@@ -89,11 +89,11 @@ async function main() {
     }
     case 'sessions':
       if (rest.length && rest[0] !== 'list') throw new Error('expected sessions list');
-      out(await listSessions());
+      out(await supervisor.call('sessions'));
       return;
     case 'notifications':
-      if (rest[0] === 'ack') out(ackNotifications(rest[1]));
-      else if (!rest.length || rest[0] === 'list') out(listNotifications({ unreadOnly: !!flags.unread, limit: Number(flags.limit ?? 100) }));
+      if (rest[0] === 'ack') out(await ackNotifications(rest[1]));
+      else if (!rest.length || rest[0] === 'list') out(await listNotifications({ unreadOnly: !!flags.unread, limit: Number(flags.limit ?? 100) }));
       else throw new Error('expected notifications list or ack');
       return;
     case 'usage':
@@ -124,7 +124,7 @@ async function main() {
       return;
     }
     case 'status':
-      out(rest.length ? readRun(rest[0]) : await supervisor.peekSupervisor());
+      out(rest.length ? await readRun(rest[0]) : await supervisor.peekSupervisor());
       return;
     case 'wait': {
       const record = await waitRun(rest[0], { timeoutMs: Number(flags.timeout ?? 300000) });
@@ -132,10 +132,10 @@ async function main() {
       return;
     }
     case 'tree':
-      out(runTree({ includeFinishedHours: Number(flags.hours ?? 24) }));
+      out(await runTree({ includeFinishedHours: Number(flags.hours ?? 24) }));
       return;
     case 'stop':
-      out(stopRun(rest[0]));
+      out(await stopRun(rest[0]));
       return;
     case 'mcp':
       runMcpServer();
