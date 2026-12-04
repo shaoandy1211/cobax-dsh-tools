@@ -1,3 +1,4 @@
+import { resolveProvider } from './providers.mjs';
 import { deliverWake } from './wake.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +25,8 @@ const atomic = (file, data) => {
 
 function validate(s, tasks) {
   if (!s || !/^[\w-]{1,80}$/.test(s.id) || typeof s.id !== 'string') throw Error('invalid task id');
-  if (!['kimi','codex','copilot','opencode'].includes(s.agent) || ![s.prompt,s.title,s.cwd].every(v => typeof v === 'string' && v.trim()))
+  resolveProvider(s.agent);
+  if (![s.prompt,s.title,s.cwd].every(v => typeof v === 'string' && v.trim()))
     throw Error('expected agent, title, prompt and cwd');
   if (!path.isAbsolute(s.cwd) || !fs.statSync(s.cwd).isDirectory()) throw Error('expected absolute cwd directory');
   if ([...tasks.keys()].some(id => id.toLowerCase() === s.id.toLowerCase())) throw Error('task ids must differ beyond case');

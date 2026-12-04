@@ -1,3 +1,5 @@
+import { registry, resolveProvider, cliInvocation, recentStats } from './providers.mjs';
+import { chatCompletion, jsonlOutput } from './generic.mjs';
 import { spawn } from 'node:child_process';
 import { deliverWake } from './wake.mjs';
 import readline from 'node:readline';
@@ -15,7 +17,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.3.0';
+const version = '0.4.0';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -93,13 +95,23 @@ export function findOpencode() {
   return fs.existsSync(exe) ? { path: exe } : null;
 }
 
-export function agentStatus() {
+function builtinStatus() {
   const agents = {};
   try { const c = findCopilot(); agents.copilot = { ok: true, version: c.version }; } catch (e) { agents.copilot = { ok: false, error: e.message }; }
-  const codex = findCodex(); agents.codex = codex ? { ok: true, path: codex.path } : { ok: false, error: 'not found' };
+  const codex = findCodex(); agents.codex = codex && fs.existsSync(codex.path) ? { ok: true, path: codex.path } : { ok: false, error: 'not found' };
   const kimi = findKimi(); agents.kimi = kimi ? { ok: true, path: kimi.path } : { ok: false, error: 'not found' };
   const oc = findOpencode(); agents.opencode = oc ? { ok: true, path: oc.path } : { ok: false, error: 'not found' };
   return agents;
+}
+
+export function agentStatus() {
+  const status = builtinStatus();
+  const { entries, error } = registry();
+  for (const p of entries.values()) {
+    if (p.type !== 'builtin') status[p.id] = { ok:p.available, error:p.reason };
+  }
+  if (error) status.configError = error;
+  return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -243,13 +255,24 @@ export async function listModels({ refresh = false } = {}) {
       if (!copilot) copilot = { agent: 'copilot', models: [], discoveryError: error };
     }
   }
-  return {
+  const catalog = {
     copilot,
     codex: staticCatalog('codex'),
     kimi: staticCatalog('kimi'),
     opencode: staticCatalog('opencode'),
-    ...(error ? { copilotDiscoveryError: error } : {}),
   };
+  const status = builtinStatus();
+  const { entries, error:configError } = registry();
+  const history = [...runs.values()];
+  for (const p of entries.values()) {
+    const entry = catalog[p.id] ?? { models:p.models.map(id => ({id})) };
+    catalog[p.id] = { ...entry, id:p.id, type:p.type, capabilities:p.capabilities,
+      available:status[p.id]?.ok ?? p.available, reason:status[p.id]?.error ?? p.reason ?? null,
+      stats:recentStats(history.filter(r => r.agent === p.id)) };
+  }
+  if (configError) catalog.configError = configError;
+  if (error) catalog.copilotDiscoveryError = error;
+  return catalog;
 }
 
 /** Resolve default model for an agent. */
@@ -317,6 +340,8 @@ export function onTerminal(listener) { terminalListener = listener; }
 
 export async function startRun(spec, { runId, supervised = false, beforeStart } = {}) {
   const agent = spec.agent;
+  const provider = resolveProvider(agent);
+  if (provider.available === false) throw Error(agent + ': ' + provider.reason);
   if (typeof spec.prompt !== 'string') throw Error('expected prompt text');
   const runMode = spec.runMode === 'sync' ? 'sync' : 'async';
   const id = runId ?? (crypto.randomUUID().slice(0, 8) + '-' + Date.now().toString(36));
@@ -324,8 +349,8 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
   const dir = runDir(id);
   const catalog = spec.sessionKey || agent !== 'copilot' ? readJson(CATALOG_FILE) : await listModels().catch(() => null);
   const keyed = typeof spec.sessionKey === 'string' ? JSON.parse(spec.sessionKey) : null;
-  const model = spec.model || (spec.sessionKey ? keyed?.[2] ?? null : defaultModel(agent, catalog));
-  const effort = EFFORTS.includes(spec.effort) ? spec.effort : 'medium';
+  const model = spec.model || (spec.sessionKey ? keyed?.[2] ?? null : provider.type === 'builtin' ? defaultModel(agent, catalog) : provider.models[0] ?? null);
+  const effort = EFFORTS.includes(spec.effort) ? spec.effort : provider.defaults?.effort ?? 'medium';
   const cwd = path.resolve(spec.cwd || keyed?.[1] || process.cwd());
   const key = spec.sessionKey && sessionKey({ agent, cwd, model });
   if (keyed && key !== spec.sessionKey) throw new Error('sessionKey does not match agent/cwd/model');
@@ -365,7 +390,7 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
 
   const abort = new AbortController();
   const timeoutMs = spec.timeoutMs ?? (runMode === 'async' ? Number(process.env.AGENT_BRIDGE_RUN_TIMEOUT_MS || 3600000) : 900000);
-  const done = executeRun({ ...record, prompt: spec.prompt }, { timeoutMs, abort })
+  const done = executeRun({ ...record, prompt: spec.prompt }, { timeoutMs, abort, provider })
     .finally(() => running.delete(id));
   running.set(id, { abort, done });
   if (runMode === 'sync') return { runId: id, ...await done, record: readRun(id) };
@@ -540,7 +565,7 @@ function cleanOutput(text) {
 }
 
 /** Execute one run and persist its output and terminal record. */
-async function executeRun(record, { timeoutMs, abort }) {
+async function executeRun(record, { timeoutMs, abort, provider }) {
   writeRun(record.id, { status: 'running', workerPid: null });
   const stopRequested = () => abort.signal.aborted;
   if (record.sessionKey) abort.signal.addEventListener('abort', () => {
@@ -579,21 +604,30 @@ async function executeRun(record, { timeoutMs, abort }) {
         const status = turn.stopReason === 'end_turn' ? 'completed' : turn.stopReason === 'cancelled' ? 'stopped' : 'failed';
         patch = { status, usage: turn.usage, stopReason: turn.stopReason, error: status === 'failed' ? 'ACP stopped: ' + turn.stopReason : null };
       }
+    } else if (provider.type === 'generic-http') {
+      ({ result, patch } = await chatCompletion(provider, record, { signal:abort.signal, timeoutMs, streamText }));
     } else {
-      const invocation = buildInvocation(record);
+      const generic = provider.type === 'generic-cli';
+      const parser = generic && provider.output === 'jsonl' ? jsonlOutput(streamText) : null;
+      const invocation = generic ? cliInvocation(provider, record) : buildInvocation(record);
       const res = await runProcess(invocation.command, invocation.args, {
-        cwd: record.cwd, input: invocation.input, timeoutMs, signal: abort.signal,
+        cwd: record.cwd, input: invocation.input, env:invocation.env, timeoutMs, signal: abort.signal,
         onSpawn: pid => writeRun(record.id, { pid:pid ?? null, workerPid:pid ?? null }),
-        onData: (_streamName, text) => streamText(text),
+        onData: (channel, text) => {
+          if (generic && channel === 'stderr') return;
+          if (parser) parser.feed(text);
+          else streamText(text);
+        },
       });
-      result = cleanOutput(res.stdout);
+      const parsed = parser?.finish();
+      result = parsed?.result ?? cleanOutput(res.stdout);
       const combined = cleanOutput(res.stdout + '\n' + res.stderr);
-      if (!outputBytes && combined) streamText(combined);
+      if (!generic && !outputBytes && combined) streamText(combined);
       const parsedUsage = /Total usage est:\s+([\d.]+)\s+Premium request/i.exec(combined) ?? /AI Credits\s+([\d.]+)/i.exec(combined);
-      const usage = parsedUsage ? { [/AI Credits/i.test(combined) ? 'aiCredits' : 'premiumRequests']: Number(parsedUsage[1]) } : null;
-      const status = res.timedOut ? 'timeout' : abort.signal.aborted ? 'stopped' : res.code !== 0 ? 'failed' : 'completed';
+      const usage = generic ? parsed?.usage ?? null : parsedUsage ? { [/AI Credits/i.test(combined) ? 'aiCredits' : 'premiumRequests']: Number(parsedUsage[1]) } : null;
+      const status = res.timedOut ? 'timeout' : abort.signal.aborted ? 'stopped' : res.code !== 0 || parsed?.error ? 'failed' : 'completed';
       patch = { status, exitCode: res.code, timedOut: res.timedOut, usage,
-        error: status === 'completed' ? null : cleanOutput(res.stderr).slice(0, 2000) || status };
+        error: status === 'completed' ? null : generic ? parsed?.error || (res.code ? 'CLI exit ' + res.code : status) : cleanOutput(res.stderr).slice(0, 2000) || status };
     }
   } catch (e) {
     const timedOut = e.code === 'ETIMEDOUT';

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+- Register local CLI and OpenAI-compatible HTTP providers through a hot-reloaded profile file. Surface capabilities, readiness and recent run statistics to the Leader. Explicit dispatch uses the existing Supervisor, journal and wake flow.
+
 ## 0.3.0 (2026-12-04)
 
 - Run CLI children, pooled ACP turns and supervision in one daemon. Replay run, task, report, inbox and wake state from a single journal. Retain the v0.2 tool, CLI, MCP and Host follow-up interfaces.

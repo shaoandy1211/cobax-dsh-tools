@@ -32,20 +32,11 @@ function out(value) {
 }
 
 function printModels(catalog) {
-  const lines = [];
-  const copilot = catalog.copilot ?? {};
-  lines.push(`# copilot (live ACP discovery, ${copilot.agentVersion ?? 'unknown'})`);
-  for (const m of copilot.models ?? []) {
-    lines.push(`  ${m.id.padEnd(24)} ${String(m.name).padEnd(22)} ${String(m.multiplier).padStart(4)}x  ${m.priceCategory ?? ''}`);
+  for (const [id,entry] of Object.entries(catalog)) {
+    if (typeof entry === 'string') { out(entry); continue; }
+    out('# ' + id + ' (' + entry.type + ', ' + (entry.available ? 'available' : entry.reason) + ')');
+    for (const m of entry.models) out('  ' + m.id + (m.multiplier === undefined ? '' : ' [' + m.multiplier + 'x]'));
   }
-  if (copilot.discoveryError) lines.push('  discovery error: ' + copilot.discoveryError);
-  for (const agent of ['codex', 'kimi', 'opencode']) {
-    const cat = catalog[agent];
-    lines.push(`# ${agent}`);
-    for (const m of cat.models ?? []) lines.push(`  ${m.id.padEnd(40)} ${m.name}`);
-    if (cat.note) lines.push(`  note: ${cat.note}`);
-  }
-  out(lines.join('\n'));
 }
 
 async function main() {
@@ -107,13 +98,14 @@ async function main() {
     }
     case 'run': {
       const prompt = flags.prompt ?? rest.join(' ');
+      if (!flags.agent) throw new Error('missing --agent (choose an id from models)');
       if (!prompt) throw new Error('missing --prompt');
       const result = await startRun({
-        agent: flags.agent || 'copilot',
+        agent: flags.agent,
         sessionKey: flags.session,
         prompt,
         model: flags.model,
-        effort: flags.effort || 'medium',
+        effort: flags.effort,
         cwd: flags.cwd || process.cwd(),
         mode: flags.mode === 'plan' ? 'plan' : 'agent',
         parentId: flags.parent || null,

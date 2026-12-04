@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent 协作桥",
-    "description": "在 DSH 对话中把任务派给本机已登录的 Codex、Kimi 或 Copilot，在输入框下方查看进度。让常驻 Supervisor 监督长任务，在跑偏时纠正，并收集结果。",
+    "description": "把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。",
     "detail": "docs/DETAIL.md"
   }
 }

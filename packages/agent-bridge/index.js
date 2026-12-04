@@ -102,7 +102,7 @@ export function apply(ctx, config) {
   const loadSupervisor = () => supervisorPromise ??= import(pathToFileURL(path.join(path.dirname(bridgePath), 'supervisor.mjs')).href + '?plugin=' + Date.now())
   const disposers = []
   const str = { type: 'string' }, num = { type: 'number' }, strings = { type: 'array', items: str }
-  const postFields = { id:str, title:str, prompt:str, cwd:str, agent:{enum:['kimi','codex','copilot','opencode']},
+  const postFields = { id:str, title:str, prompt:str, cwd:str, agent:str,
     model:str, effort:str, runId:str, deps:strings, maxRetries:num, stallMs:num, timeoutMs:num, allowedPaths:strings,
     forbiddenActions:strings, planSteps:strings, gate:{type:'object',properties:{cmd:str,regex:str}},
     budget:{type:'object',properties:{maxTokens:num,maxCredits:num}} }
@@ -127,23 +127,12 @@ export function apply(ctx, config) {
 
   disposers.push(ctx.tools.register(textTool(
     'agent_models',
-    'List the agents that can be delegated to and their models. Copilot models are discovered live over ACP from the local Copilot CLI, including the premium-request multiplier of each model. Use this before agent_run when a model must be chosen, and prefer low-multiplier models unless the task needs a stronger one.',
+    'List configured providers, models, capabilities, availability and recent run statistics for the Leader.',
     { type: 'object', properties: { refresh: { type: 'boolean', description: 'Re-discover the Copilot catalog instead of using the one-hour cache.' } } },
     async (args) => {
       const bridge = await loadBridge()
       const catalog = await bridge.listModels({ refresh: args?.refresh === true })
-      const lines = []
-      for (const [agent, entry] of Object.entries(catalog)) {
-        if (agent === 'copilotDiscoveryError') continue
-        lines.push(`# ${agent}`)
-        for (const model of entry.models ?? []) {
-          const multiplier = model.multiplier === undefined ? '' : ` [${model.multiplier}x]`
-          lines.push(`  ${model.id}${multiplier} — ${model.name ?? model.id}`)
-        }
-        if (entry.note) lines.push(`  note: ${entry.note}`)
-        if (entry.discoveryError) lines.push(`  discovery error: ${entry.discoveryError}`)
-      }
-      return lines.join('\n')
+      return json(catalog)
     },
   )))
 
@@ -154,7 +143,7 @@ export function apply(ctx, config) {
       type: 'object',
       required: ['agent', 'prompt'],
       properties: {
-        agent: { type: 'string', enum: ['copilot', 'codex', 'kimi', 'opencode'] },
+        agent: { type: 'string', description: 'Provider id from agent_models.' },
         prompt: { type: 'string', description: 'Complete, self-contained task brief for the child agent.' },
         model: { type: 'string', description: 'Model id from agent_models. Omit for the agent default.' },
         effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'], description: 'Reasoning effort, default medium.' },
@@ -347,6 +336,12 @@ export function apply(ctx, config) {
         if (url.pathname === '/list' || url.pathname === '/state') {
           const hours = Number(url.searchParams.get('hours') ?? 24)
           return sendJson(res, 200, await (await loadSupervisor()).call('state', Number.isFinite(hours) ? hours : 24))
+        }
+        if (url.pathname === '/providers') {
+          const status = await (await loadBridge()).agentStatus()
+          const providers = Object.entries(status).filter(([,v]) => typeof v?.ok === 'boolean')
+            .map(([id,v]) => ({id, available:v.ok}))
+          return sendJson(res, 200, { providers, configError:status.configError })
         }
         if (url.pathname === '/usage') return sendJson(res, 200, await usageSnapshot())
         return sendJson(res, 404, { error: 'not found' })

@@ -1,3 +1,4 @@
+import { smokeProviders } from './smoke-providers.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
@@ -26,6 +27,9 @@ if (process.execArgv.includes('-p') && prompt?.startsWith('fixture:steer')) {
   process.exit(0);
 }`);
 process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(fixture.replaceAll('\\\\','/'))].filter(Boolean).join(' ');
+process.env.DSH_BRIDGE_FIXTURE = 'fixture-value';
+await mkdir(path.join(home,'cache'));
+await writeFile(path.join(home,'cache','models.json'), JSON.stringify({copilot:{models:[],discoveredAt:new Date().toISOString()}}));
 const env = { ...process.env, KIMI_BIN: process.execPath };
 const exec = promisify(execFile);
 const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args],
@@ -69,7 +73,15 @@ try {
   assert.notEqual(record.pid, info.pid);
   assert.equal((await run('supervisor', 'start')).pid, info.pid);
   const core = await import(pathToFileURL(path.join(pkg, 'bridge', 'bridge.mjs')));
-  assert.equal(core.version, '0.3.0');
+  const { recentStats } = await import(pathToFileURL(path.join(pkg,'bridge','providers.mjs')));
+  const history = Array.from({length:23}, (_,i) => ({
+    startedAt:new Date(i * 1000).toISOString(), endedAt:new Date(i * 1000 + 100).toISOString(),
+    status:i < 3 ? 'failed' : 'completed', usage:{aiCredits:i < 3 ? 99 : 1},
+  }));
+  assert.deepEqual(recentStats(history.reverse()), {
+    count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
+  });
+  assert.equal(core.version, '0.4.0');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -83,7 +95,10 @@ try {
   assert.equal(direct.wake.attempts, 3);
   assert.equal((await core.listNotifications({ unreadOnly: true })).filter(n => n.runId === direct.id).length, 1);
   assert.equal((await core.ackNotifications(direct.id)).acknowledged, 1);
-  const spec = { id: 'packed-gate', title: 'Gate regression', agent: 'kimi', prompt: '6 * 7',
+  const childExec = { agent: { session: { id:'fixture', header:{origin:'subagent'} } } };
+  const tool = (name,args) => tools.get(name).execute(args,childExec);
+  await smokeProviders({home,core,tool});
+  const spec = { id: 'packed-gate', title: 'Gate regression', agent: 'fixture-cli', prompt: '42',
     cwd: home, maxRetries: 0, gate: { regex: '42' } };
   await tools.get('supervisor_post').execute(spec, lead);
   let taskWake;
@@ -99,8 +114,6 @@ try {
   const sup = await import(supervisor);
   assert.equal((await sup.ackTasks(reports.cursor)).acknowledged, 1);
   assert.equal((await sup.taskReport({})).reports.length, 0);
-  const childExec = { agent: { session: { id:'fixture', header:{origin:'subagent'} } } };
-  const tool = (name,args) => tools.get(name).execute(args,childExec);
   const getRows = async () => (await readFile(path.join(home,'state.jsonl'),'utf8')).trimEnd().split('\n').map(JSON.parse);
   for (const [id,prompt,extra] of [
     ['retry','process.exit(2)',{maxRetries:1}],

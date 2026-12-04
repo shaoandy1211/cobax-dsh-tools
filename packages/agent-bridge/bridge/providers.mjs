@@ -1,0 +1,123 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { dataDir } from './paths.mjs';
+
+const builtins = ['codex', 'kimi', 'copilot', 'opencode'];
+const variable = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const strings = v => Array.isArray(v) && v.every(s => typeof s === 'string');
+const efforts = ['low', 'medium', 'high', 'xhigh'];
+
+function executable(command) {
+  const win = process.platform === 'win32';
+  const dirs = path.isAbsolute(command) ? [''] : (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const extensions = win && !path.extname(command) ? ['.exe', '.com', '.cmd'] : [''];
+  for (const dir of dirs) for (const ext of extensions) {
+    const file = path.resolve(dir, command + ext);
+    try {
+      if (!fs.statSync(file).isFile()) continue;
+      fs.accessSync(file, fs.constants.X_OK);
+      if (win && /\.cmd$/i.test(file)) {
+        // Launch the Node entry point of an npm shim directly. Task text never reaches cmd.exe.
+        const entry = /"%(?:dp0%|~dp0)[\\/]?([^"\r\n]+\.(?:js|mjs|cjs))"\s+%\*/i.exec(fs.readFileSync(file, 'utf8'));
+        if (entry) {
+          const script = path.resolve(path.dirname(file), entry[1]);
+          if (fs.statSync(script).isFile()) return { command:process.execPath, prefix:[script] };
+        }
+        continue;
+      }
+      if (!win || /\.(exe|com)$/i.test(file)) return { command:file, prefix:[] };
+    } catch { /* try next PATH entry */ }
+  }
+  return null;
+}
+
+function configured(p, map) {
+  if (!object(p) || typeof p.id !== 'string' || !/^[a-z][a-z0-9_-]{0,79}$/.test(p.id)
+      || map.has(p.id) || p.id in Object.prototype) throw Error('invalid or duplicate provider id');
+  const fail = field => { throw Error('invalid ' + field + ' for ' + p.id); };
+  const http = p.type === 'generic-http';
+  if (!http && p.type !== 'generic-cli') fail('type');
+  const models = p.models ?? [];
+  if (!strings(models) || models.some(m => !m.trim())) fail('models');
+  if (p.defaults !== undefined && (!object(p.defaults) ||
+      (p.defaults.effort !== undefined && !efforts.includes(p.defaults.effort)))) fail('defaults');
+  const capabilities = { streaming:http || p.output === 'jsonl', resumable:false, steerable:false,
+    cancelable:true, usage:http || p.output === 'jsonl', authType:p.apiKeyEnv ? 'apikey' : 'unknown' };
+  if (p.capabilities !== undefined && !object(p.capabilities)) fail('capabilities');
+  for (const [k,v] of Object.entries(p.capabilities || {})) {
+    if (!Object.hasOwn(capabilities,k) || typeof v !== typeof capabilities[k] ||
+        (['resumable','steerable'].includes(k) && v)) fail('capabilities');
+    capabilities[k] = v;
+  }
+  const missing = [];
+  let invocation;
+  const env = Object.create(null);
+  if (http) {
+    let url;
+    try { url = new URL(p.baseUrl); } catch { fail('baseUrl'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) fail('baseUrl');
+    if (p.protocol !== 'openai-chat') fail('protocol');
+    if (p.apiKeyEnv !== undefined) {
+      if (typeof p.apiKeyEnv !== 'string' || !variable.test(p.apiKeyEnv)) fail('apiKeyEnv');
+      if (!process.env[p.apiKeyEnv]) missing.push(p.apiKeyEnv);
+    }
+  } else {
+    if (typeof p.command !== 'string' || !p.command.trim() ||
+        (!path.isAbsolute(p.command) && /[\\/]/.test(p.command))) fail('command');
+    if (!strings(p.args ?? []) || !['text','jsonl'].includes(p.output ?? 'text')) fail('args/output');
+    if (p.env !== undefined && !object(p.env)) fail('env');
+    for (const [k,v] of Object.entries(p.env || {})) {
+      if (!variable.test(k) || typeof v !== 'string') fail('env');
+      env[k] = v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => {
+        if (!process.env[name]) missing.push(name);
+        return process.env[name] || '';
+      });
+    }
+    invocation = executable(p.command);
+    if (!invocation) missing.push('command');
+  }
+  return { ...p, models, env, invocation, capabilities, available:!missing.length,
+    reason:missing.length ? 'missing: ' + [...new Set(missing)].join(', ') : null };
+}
+
+export function registry() {
+  const entries = new Map(builtins.map(id => [id, { id, type:'builtin', capabilities:{
+    streaming:true, resumable:id !== 'codex', steerable:id !== 'codex', cancelable:true,
+    usage:['copilot','kimi','opencode'].includes(id), authType:'cli' } }]));
+  let config;
+  try { config = fs.readFileSync(path.join(dataDir,'providers.json'),'utf8'); }
+  catch (e) { if (e.code === 'ENOENT') return { entries }; return { entries, error:'cannot read providers.json' }; }
+  try {
+    let doc;
+    try { doc = JSON.parse(config.replace(/^\uFEFF/,'')); } catch { throw Error('invalid JSON'); }
+    if (!Array.isArray(doc?.providers)) throw Error('expected providers array');
+    const all = new Map(entries);
+    for (const item of doc.providers) {
+      const p = configured(item,all);
+      all.set(p.id,p);
+    }
+    return { entries:all };
+  } catch (e) { return { entries, error:'providers.json: ' + e.message }; }
+}
+
+export function resolveProvider(id) {
+  const { entries, error } = registry();
+  const provider = entries.get(id);
+  if (!provider) throw Error(error || 'unknown provider: ' + id);
+  return provider;
+}
+
+export function cliInvocation(p, spec) {
+  const args = (p.args ?? []).map(a => a.replace(/\{(prompt|model|effort|cwd)\}/g, (_, k) => spec[k] ?? ''));
+  return { command:p.invocation.command, args:[...p.invocation.prefix, ...args], env:p.env };
+}
+
+export function recentStats(rows) {
+  const last = rows.filter(r => r.endedAt).sort((a,b) => Date.parse(b.endedAt) - Date.parse(a.endedAt)).slice(0,20);
+  const mean = values => values.length ? values.reduce((a,b) => a+b,0) / values.length : null;
+  const costs = last.map(r => r.usage?.aiCredits).filter(Number.isFinite);
+  return { count:last.length, successRate:mean(last.map(r => Number(r.status === 'completed'))),
+    averageDurationMs:mean(last.map(r => Date.parse(r.endedAt)-Date.parse(r.startedAt)).filter(Number.isFinite)),
+    averageCostCredits:mean(costs), costSamples:costs.length };
+}

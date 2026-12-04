@@ -88,6 +88,14 @@ window.__ModuleLoader__.load({
       const [usage, setUsage] = useState(null);
       const [error, setError] = useState(null);
       const [open, setOpen] = useState(false);
+      const [discovery, setDiscovery] = useState(null);
+      useEffect(() => {
+        if (!open) return;
+        let active = true;
+        getJson('/providers').then(v => { if (active) setDiscovery(v); })
+          .catch(() => { if (active) setDiscovery(null); });
+        return () => { active = false; };
+      }, [open]);
       const [showDone, setShowDone] = useState(false);
       const [now, setNow] = useState(Date.now());
       const leadStart = useRef(null);
@@ -145,6 +153,9 @@ window.__ModuleLoader__.load({
             onClick: () => setShowDone(!showDone),
           }, T('done ', '完成 ') + (summary?.completed ?? 0) + (showDone ? ' ▾' : ' ▸')),
         ),
+        open && discovery ? h('div', { style:{fontSize:11, color:muted} },
+          discovery.providers.map(p => p.id + ' · ' + (p.available ? T('available','可用') : T('unconfigured','未配置'))).join('  |  '),
+          discovery.configError ? ' · ' + discovery.configError : '') : null,
         open
           ? (
               runningCount === 0 && !(showDone && finished.length > 0)

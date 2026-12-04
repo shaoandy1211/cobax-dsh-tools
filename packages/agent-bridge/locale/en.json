@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Agent collaboration bridge",
-    "description": "Delegate from DSH chat to your signed-in Codex, Kimi or Copilot CLI. Track progress below the composer, use the resident Supervisor to monitor long tasks, correct drift and collect results.",
+    "title": "Agent 协作桥",
+    "description": "Delegate tasks to any locally configured agent (Codex, Kimi, Copilot, Claude Code, Gemini, DSH agents, or custom CLI/HTTP services). The resident Supervisor monitors long tasks, corrects drift, and collects results.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -30,12 +30,12 @@ const MCP_TOOLS = [
   },
   {
     name: 'agent_run',
-    description: 'Delegate one self-contained task to another agent (copilot | codex | kimi | opencode) in its own isolated run. Async runs return a runId immediately; results are written to the run record.',
+    description: 'Delegate one self-contained task to a configured provider in its own isolated run. Async runs return a runId immediately; results are written to the run record.',
     inputSchema: {
       type: 'object',
       required: ['agent', 'prompt'],
       properties: {
-        agent: { type: 'string', enum: ['copilot', 'codex', 'kimi', 'opencode'] },
+        agent: { type: 'string', description: 'Provider id from agent_models.' },
         prompt: { type: 'string', description: 'Complete self-contained task brief. The child sees only this text.' },
         model: { type: 'string', description: 'Model id from agent_models. Omit for the agent default.' },
         effort: { type: 'string', enum: EFFORTS, description: 'Reasoning effort. Default medium.' },
@@ -133,4 +133,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.3.0';
+export const version = '0.4.0';

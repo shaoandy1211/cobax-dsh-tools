@@ -1,26 +1,45 @@
 # Agent 协作桥
 
-把 DSH 对话中的任务交给本机已登录的 Codex、Kimi 或 Copilot，交由常驻 Supervisor 监督长任务，在跑偏时纠正，并把结果带回对话。插件同时提供派单策略、工具和输入框下方的任务面板。
+把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 Leader 通过 `agent_models` 查看能力、可用性和统计，显式指定派单目标。
 
 ## 一键安装
 
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.3.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.4.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
 ```
 
 ## 第一次派单
 
 1. 安装并登录要使用的代理 CLI，确认它能在本机独立运行。重新打开 DSH，在插件页确认“Agent 协作桥”已启用。在对话中让 DSH 用 `agent_models` 查看通道和模型，用 `agent_usage` 查询可用的额度信息。
-2. 在项目对话中说：“把当前项目的绝对路径作为工作目录，让 Codex 阅读 README，用三条中文要点总结，不改文件。” DSH 用 `agent_run` 提交 `agent`、`cwd` 和完整的 `prompt`，返回 `runId`。子任务只收到委托说明，需在其中写清目标、范围和交付物。
-3. 让 DSH 用 `agent_wait` 带上这个 `runId` 取回结果正文。用 `agent_tree` 查看任务树，或直接在输入框下方查看运行状态。
+2. 独立 CLI 通过 `dsh-agent-bridge run --agent <id> --prompt <text>` 显式指定 provider。旧脚本若省略了 `--agent`，升级时补上原先使用的 `--agent copilot`。
+3. 在项目对话中说：“把当前项目的绝对路径作为工作目录，让 Codex 阅读 README，用三条中文要点总结，不改文件。” DSH 用 `agent_run` 提交 `agent`、`cwd` 和完整的 `prompt`，返回 `runId`。子任务只收到委托说明，需在其中写清目标、范围和交付物。
+4. 让 DSH 用 `agent_wait` 带上这个 `runId` 取回结果正文。用 `agent_tree` 查看任务树，或直接在输入框下方查看运行状态。
+
+## 如何接入一个新智能体
+
+在 `~/.dsh-agent-bridge/providers.json` 保存以下 JSON。设置了 `DSH_AGENT_BRIDGE_HOME` 时，将文件放在该目录。每次查询目录和派单都会重读文件，已启动的 run 使用派单时的配置。可先写临时文件再重命名，避免读取到半份配置。
+
+```json
+{"providers":[
+  {"id":"gemini","type":"generic-cli","command":"gemini","args":["-p","{prompt}","-m","{model}"],"models":["gemini-3-pro"],"output":"text","defaults":{"effort":"medium"},"env":{"GEMINI_API_KEY":"${GEMINI_API_KEY}"},"capabilities":{"streaming":false,"cancelable":true,"authType":"apikey"}},
+  {"id":"local-http","type":"generic-http","baseUrl":"http://127.0.0.1:11434/v1","protocol":"openai-chat","apiKeyEnv":"LOCAL_KEY","models":["qwen3-coder"]}
+]}
+```
+
+- `id` 区分大小写，以小写字母开头，最长 80 字符，可含小写字母、数字、下划线和连字符。内置 ID 与配置 ID 唯一。模型可省略，通用 provider 默认取 `models[0]`，空列表使用服务自身默认值（如服务要求模型，派单时需指定）。
+- CLI 的 `command` 使用绝对路径或 PATH 中的命令。Windows 支持原生可执行文件和标准 Node npm 命令 shim，自定义脚本可用解释器加脚本路径。每个 `args` 元素独立替换 `{prompt}`、`{cwd}`、`{model}`、`{effort}`，缺省模型替换为空串。将密钥保存在 daemon 的环境里，用 `${NAME}` 引用。修改父进程环境后需重新启动 Host 与 daemon。
+- `output` 默认 `text`，stdout 构成结果。`jsonl` 按 UTF-8 行读取 `{"type":"delta","text":"片段"}`、`{"type":"result","text":"最终文本"}`、`{"type":"usage","usage":{"totalTokens":20,"aiCredits":1}}`。最终文本优先，只有 delta 时拼接。非零退出或无效事件记为失败。
+- HTTP 直接请求 `baseUrl/chat/completions`，默认解析 SSE 的文本与 usage。无认证服务可省略 `apiKeyEnv`。CLI 和 HTTP 均支持取消。能力字段包括 `streaming/resumable/steerable/cancelable/usage/authType`，通用驱动当前为一次性运行，支持停止后重新派单。HTTP 的 `streaming:false` 使用普通 JSON 响应。
+- 展开 Aerial 面板或调用 `agent_models` 检查“可用/未配置”。检查范围为可执行文件与声明的环境变量；HTTP 服务连通性、账号登录及额度需实际请求确认。然后调用 `agent_run(agent="gemini", prompt="只回复 OK")`，按 `runId` 查看结果。
+- `stats` 按每个 provider 最近结束的 20 条 run 计算。`count` 是终态条数，`successRate` 是完成比例，`averageDurationMs` 单位毫秒。`averageCostCredits` 仅平均实际报告的 `usage.aiCredits`，`costSamples` 是分母。没有样本时对应平均值为 `null`。
 
 ## 监督与纠偏
 
@@ -52,9 +71,10 @@ DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
 
 daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
 
-1. 从 v0.2.0 升级前，收集并确认在途任务，运行旧版 `dsh-agent-bridge supervisor stop`。备份整个 `DSH_AGENT_BRIDGE_HOME`（默认 `~/.dsh-agent-bridge`）。
-2. 用 `remove_bundle` 移除旧包，再用 `install_bundle` 安装本页 v0.3.0 tarball。重启 DSH；也可运行新版 `dsh-agent-bridge supervisor start`。首次启动从旧文件导入，保留报告游标和已读状态。用 `supervisor status`、`tree` 和 `notifications list` 核对。
-3. 回滚时先收集 v0.3.0 结果，停止 daemon、关闭 Host，另存当前数据目录。恢复升级前备份，移除 v0.3.0 并重新安装 [v0.2.0 发布包](https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.2.0/cobax-dsh-agent-bridge-0.2.0.tgz)，重启 Host 和旧 Supervisor。v0.3.0 期间新增记录保留在另存目录中。
+1. 在原 profile 收齐在途结果并确认报告，退出 DSH Host，再用旧版 `dsh-agent-bridge supervisor stop` 停止 daemon。备份整个桥数据目录和本机 DSH profile 配置。
+2. 在同一 profile 用 `remove_bundle` 移除 v0.3.0，再用 `install_bundle` 安装本页 v0.4.0 tarball。保留原 `DSH_AGENT_BRIDGE_HOME` 和 `state.jsonl`；首次接入只需新增 `providers.json`。迁往其他本机 profile 时，保持原桥数据绝对路径（历史 run 引用绝对路径），在新 profile 配置相同环境变量，关闭旧 Host 后启动新 Host。
+3. 用 `agent_models`、`agent_tree` 和 `supervisor_report` 核对 provider、历史记录与报告游标，提交短任务验证 wake。
+4. 回滚时收齐 v0.4.0 结果，退出 Host，停止 daemon，另存本版数据。恢复升级前 profile 与数据备份，重新安装 [v0.3.0 tarball](https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz)，重启并核对历史。升级期间新增记录可在另存目录查阅。
 
 daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 
