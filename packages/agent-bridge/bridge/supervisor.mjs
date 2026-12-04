@@ -73,7 +73,11 @@ export async function call(method, args) {
   return request(readEndpoint(), method, args);
 }
 export const supervisorStatus = () => call('status');
-export const postTask = spec => call('post', spec);
+export async function postTask(spec) {
+  const info = await ensureSupervisor();
+  if (spec.mode && spec.mode !== 'single' && !info.taskModes?.includes(spec.mode)) throw Error('daemon does not support requested mode; drain and upgrade it');
+  return request(readEndpoint(), 'post', {...spec,parentId:process.env.DSH_BRIDGE_PARENT_RUN || spec.parentId});
+}
 export const taskReport = ({ since = 0 } = {}) => call('report', since);
 export const ackTasks = cursorOrId => call('ack', cursorOrId);
 export const taskProgress = id => call('progress', id);

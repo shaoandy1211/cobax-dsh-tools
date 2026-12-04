@@ -34,16 +34,18 @@ function executable(command) {
 
 function configured(p, map) {
   if (!object(p) || typeof p.id !== 'string' || !/^[a-z][a-z0-9_-]{0,79}$/.test(p.id)
-      || map.has(p.id) || p.id in Object.prototype) throw Error('invalid or duplicate provider id');
+      || p.id === 'preferences' || map.has(p.id) || p.id in Object.prototype) throw Error('invalid or duplicate provider id');
   const fail = field => { throw Error('invalid ' + field + ' for ' + p.id); };
   const http = p.type === 'generic-http';
-  if (!http && p.type !== 'generic-cli') fail('type');
-  const models = p.models ?? [];
+  const native = p.type === 'dsh-native';
+  if (native && [p.profile,p.model].some(v => v !== undefined && (typeof v !== 'string' || !v.trim()))) fail('profile/model');
+  if (!http && !native && p.type !== 'generic-cli') fail('type');
+  const models = p.models ?? (native && p.model ? [p.model] : []);
   if (!strings(models) || models.some(m => !m.trim())) fail('models');
   if (p.defaults !== undefined && (!object(p.defaults) ||
       (p.defaults.effort !== undefined && !efforts.includes(p.defaults.effort)))) fail('defaults');
-  const capabilities = { streaming:http || p.output === 'jsonl', resumable:false, steerable:false,
-    cancelable:true, usage:http || p.output === 'jsonl', authType:p.apiKeyEnv ? 'apikey' : 'unknown' };
+  const capabilities = { streaming:native || http || p.output === 'jsonl', resumable:false, steerable:false,
+    cancelable:true, usage:native || http || p.output === 'jsonl', authType:p.apiKeyEnv ? 'apikey' : 'unknown' };
   if (p.capabilities !== undefined && !object(p.capabilities)) fail('capabilities');
   for (const [k,v] of Object.entries(p.capabilities || {})) {
     if (!Object.hasOwn(capabilities,k) || typeof v !== typeof capabilities[k] ||
@@ -63,6 +65,7 @@ function configured(p, map) {
       if (!process.env[p.apiKeyEnv]) missing.push(p.apiKeyEnv);
     }
   } else {
+    if (native && p.command === undefined) p = {...p,command:'dsh'};
     if (typeof p.command !== 'string' || !p.command.trim() ||
         (!path.isAbsolute(p.command) && /[\\/]/.test(p.command))) fail('command');
     if (!strings(p.args ?? []) || !['text','jsonl'].includes(p.output ?? 'text')) fail('args/output');
@@ -81,6 +84,28 @@ function configured(p, map) {
     reason:missing.length ? 'missing: ' + [...new Set(missing)].join(', ') : null };
 }
 
+function checkMeta(meta) {
+  if (meta === undefined) return;
+  if (!object(meta) || !Object.values(meta).every(object)) throw Error('invalid modelMeta');
+  for (const value of Object.values(meta)) {
+    for (const k of ['contextK','costInPerM','costOutPerM']) {
+      if (k in value && !(Number.isFinite(value[k]) && value[k] >= 0)) throw Error('invalid modelMeta.' + k);
+    }
+    if ('strengths' in value && !strings(value.strengths) || 'tools' in value && typeof value.tools !== 'boolean'
+        || 'tier' in value && typeof value.tier !== 'string') throw Error('invalid modelMeta field');
+  }
+}
+
+export function preferences() {
+  try {
+    const preferences = JSON.parse(fs.readFileSync(path.join(dataDir,'preferences.json'),'utf8').replace(/^\uFEFF/,''));
+    if (!object(preferences)) throw Error();
+    return { preferences };
+  } catch (e) {
+    return e.code === 'ENOENT' ? { preferences:null } : { preferences:null, preferencesError:'invalid or unreadable preferences.json' };
+  }
+}
+
 export function registry() {
   const entries = new Map(builtins.map(id => [id, { id, type:'builtin', capabilities:{
     streaming:true, resumable:id !== 'codex', steerable:id !== 'codex', cancelable:true,
@@ -94,6 +119,12 @@ export function registry() {
     if (!Array.isArray(doc?.providers)) throw Error('expected providers array');
     const all = new Map(entries);
     for (const item of doc.providers) {
+      checkMeta(item?.modelMeta);
+      if (builtins.includes(item?.id) && item.modelMeta && !all.get(item.id).modelMeta &&
+          Object.keys(item).every(k => ['id','modelMeta'].includes(k))) {
+        all.set(item.id,{...all.get(item.id),modelMeta:item.modelMeta});
+        continue;
+      }
       const p = configured(item,all);
       all.set(p.id,p);
     }

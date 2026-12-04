@@ -1,12 +1,13 @@
 import readline from 'node:readline';
-import { call } from './supervisor.mjs';
+import { postSchema } from './task-spec.mjs';
+import { call, postTask, taskReport, supervisorStatus } from './supervisor.mjs';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 export const agentStatus = (...args) => call('runtime', ['agentStatus', ...args]);
 export const listModels = (...args) => call('runtime', ['listModels', ...args]);
 export const accountUsage = (...args) => call('runtime', ['accountUsage', ...args]);
 export function startRun(spec) {
   const cwd = spec.cwd ?? (typeof spec.sessionKey === 'string' ? JSON.parse(spec.sessionKey)[1] : process.cwd());
-  return call('runtime', ['startRun', { ...spec, cwd }]);
+  return call('runtime', ['startRun', { ...spec, cwd, parentId:process.env.DSH_BRIDGE_PARENT_RUN || spec.parentId }]);
 }
 export const waitRun = (...args) => call('runtime', ['waitRun', ...args]);
 export const readRun = (...args) => call('runtime', ['readRun', ...args]);
@@ -23,9 +24,12 @@ export const resultText = (...args) => call('runtime', ['resultText', ...args]);
 // ---------------------------------------------------------------------------
 
 const MCP_TOOLS = [
+  { name:'supervisor_post',description:'Execute an explicit single, chain, parallel or escalate task.',inputSchema:postSchema },
+  { name:'supervisor_status',description:'Read supervisor tasks and child runs.',inputSchema:{type:'object',properties:{}} },
+  { name:'supervisor_report',description:'Read task results by cursor.',inputSchema:{type:'object',properties:{since:{type:'integer',minimum:0}}} },
   {
     name: 'agent_models',
-    description: 'List available agents and their models, including Copilot premium-request multipliers. Use before choosing a model for agent_run.',
+    description: 'Read provider availability, operator-supplied model metadata, user preferences, and recent run statistics.',
     inputSchema: { type: 'object', properties: { refresh: { type: 'boolean', description: 'Re-discover the Copilot model catalog instead of using the one-hour cache.' } } },
   },
   {
@@ -76,6 +80,9 @@ const MCP_TOOLS = [
 
 async function callTool(name, args = {}) {
   switch (name) {
+    case 'supervisor_post': return postTask({...args,wakeRequested:false,originSessionId:null});
+    case 'supervisor_status': return supervisorStatus();
+    case 'supervisor_report': return taskReport(args);
     case 'agent_models':
       return listModels({ refresh: !!args.refresh });
     case 'agent_usage':
@@ -133,4 +140,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.4.0';
+export const version = '0.5.0';

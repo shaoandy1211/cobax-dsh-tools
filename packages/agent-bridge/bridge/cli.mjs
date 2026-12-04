@@ -33,8 +33,10 @@ function out(value) {
 
 function printModels(catalog) {
   for (const [id,entry] of Object.entries(catalog)) {
+    if (id === 'preferences') { out('preferences ' + JSON.stringify(entry)); continue; }
     if (typeof entry === 'string') { out(entry); continue; }
     out('# ' + id + ' (' + entry.type + ', ' + (entry.available ? 'available' : entry.reason) + ')');
+    if (Object.keys(entry.modelMeta).length) out('  modelMeta ' + JSON.stringify(entry.modelMeta));
     for (const m of entry.models) out('  ' + m.id + (m.multiplier === undefined ? '' : ' [' + m.multiplier + 'x]'));
   }
 }
@@ -57,7 +59,7 @@ async function main() {
         '  stop <runId>                    stop a running run',
         '  sessions [list]                 list the shared ACP sessions',
         '  supervisor start|stop|status|pause|resume',
-        '  supervisor post [file|-]        read task JSON from file or stdin',
+        '  supervisor post [file|-] [--mode single|chain|parallel|escalate]   read task JSON',
         '  supervisor report [--since N] | progress [taskId]',
         '  notifications [list] [--unread] [--limit N]',
         '  notifications ack <runId|all>   acknowledge notifications',
@@ -73,7 +75,7 @@ async function main() {
       const methods = { start: supervisor.ensureSupervisor, stop: supervisor.stopSupervisor, status: supervisor.supervisorStatus,
         pause: supervisor.pause, resume: supervisor.resume, progress: () => supervisor.taskProgress(arg),
         report: () => supervisor.taskReport({ since: Number(flags.since ?? 0) }),
-        post: () => supervisor.postTask(JSON.parse(fs.readFileSync(arg && arg !== '-' ? arg : 0, 'utf8').replace(/^\uFEFF/, ''))) };
+        post: () => supervisor.postTask({...JSON.parse(fs.readFileSync(arg && arg !== '-' ? arg : 0, 'utf8').replace(/^\uFEFF/, '')), ...(flags.mode ? {mode:flags.mode} : {})}) };
       if (!Object.hasOwn(methods, action)) throw new Error('unknown supervisor command');
       out(await methods[action]());
       return;

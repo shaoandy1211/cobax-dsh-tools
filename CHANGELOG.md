@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+- Expose operator-supplied model metadata and profile preferences alongside provider availability and recent observations.
+- Execute explicit single, chain, parallel and escalate tasks through the daemon. Journal child runs, account for aggregate usage and deliver one task report to the originating Lead.
+- Add an isolated DSH ACP subprocess provider with parent-chain validation and a depth limit of two.
+
 ## 0.4.0 (2026-12-04)
 
 - Register local CLI and OpenAI-compatible HTTP providers through a hot-reloaded profile file. Surface capabilities, readiness and recent run statistics to the Leader. Explicit dispatch uses the existing Supervisor, journal and wake flow.

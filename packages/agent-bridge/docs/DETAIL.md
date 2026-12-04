@@ -7,13 +7,13 @@
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.4.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.5.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
 ```
 
 ## 第一次派单
@@ -40,6 +40,60 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 - HTTP 直接请求 `baseUrl/chat/completions`，默认解析 SSE 的文本与 usage。无认证服务可省略 `apiKeyEnv`。CLI 和 HTTP 均支持取消。能力字段包括 `streaming/resumable/steerable/cancelable/usage/authType`，通用驱动当前为一次性运行，支持停止后重新派单。HTTP 的 `streaming:false` 使用普通 JSON 响应。
 - 展开 Aerial 面板或调用 `agent_models` 检查“可用/未配置”。检查范围为可执行文件与声明的环境变量；HTTP 服务连通性、账号登录及额度需实际请求确认。然后调用 `agent_run(agent="gemini", prompt="只回复 OK")`，按 `runId` 查看结果。
 - `stats` 按每个 provider 最近结束的 20 条 run 计算。`count` 是终态条数，`successRate` 是完成比例，`averageDurationMs` 单位毫秒。`averageCostCredits` 仅平均实际报告的 `usage.aiCredits`，`costSamples` 是分母。没有样本时对应平均值为 `null`。
+
+## 模型信息与用户偏好
+
+在 `providers.json` 的 provider 条目上加 `modelMeta`。键是模型 ID，值中的字段均可省略。下面示例的数值由配置者填写，表示千 token 的上下文长度、每百万输入／输出 token 的单价、工具支持、擅长任务及档位。比较价格时请使用相同币种。
+
+```json
+{"providers":[
+  {"id":"claude-code","type":"generic-cli","command":"claude","args":["-p","--model","{model}","--","{prompt}"],"models":["sonnet"],
+   "modelMeta":{"sonnet":{"contextK":200,"costInPerM":3,"costOutPerM":15,"tools":true,"strengths":["code","long-context"],"tier":"mid"}}},
+  {"id":"kimi","modelMeta":{"kimi-code/k3":{"tools":true}}}
+]}
+```
+
+内置 provider 可用仅含 `id` 与 `modelMeta` 的条目补充元数据。在同一数据目录创建可选的 `preferences.json`，例如 `{"budget":"low","prefer":["kimi","claude-code"],"avoid":[]}`。Host、MCP 的 `agent_models` 及 CLI 的 `models --json` 返回顶层 `preferences`，缺省为 `null`。每个 provider 仍包含 `available`、`models`、`capabilities`、`stats`，并增加原样的 `modelMeta`。Leader 自行解读这些字段并明确指定目标及顺序。
+
+## 四种执行模式
+
+以下每行是一份完整的 `supervisor_post` 入参示例。将 `cwd` 换为已有目录，保存其中一行到 `task.json`，用 `dsh-agent-bridge supervisor post task.json` 提交。命令行也支持 `--mode` 覆盖文件中的模式。Host 和 stdio MCP 使用相同的任务字段。
+
+```jsonl
+{"id":"draft","title":"起草","cwd":"D:/work","prompt":"概括 README","mode":"single","agent":"codex"}
+{"id":"review","title":"复核摘要","cwd":"D:/work","prompt":"为 README 写两句摘要","mode":"chain","steps":[{"role":"作者","agent":"claude-code"},{"role":"审稿人","agent":"codex","prompt":"核对上一步摘要并返回修订稿"}]}
+{"id":"compare","title":"独立检查","cwd":"D:/work","prompt":"给出 README 中的安装命令","mode":"parallel","targets":[{"agent":"kimi"},{"agent":"claude-code","model":"sonnet"}]}
+{"id":"accept","title":"验收","cwd":"D:/work","prompt":"读 README 并返回以 INSTALL 开头的安装说明","mode":"escalate","gate":{"regex":"^INSTALL"},"targets":[{"agent":"kimi"},{"agent":"codex"}]}
+```
+
+| 模式 | 执行与收口 |
+|---|---|
+| `single`（默认） | 沿用单 run 监督、接管、纠偏和重试。直接 `agent_run` 的 `mode` 仍为 `agent/plan`。 |
+| `chain` | 1–5 步。每步收到任务说明、角色及本步说明，从第二步起附上前一步完整最终输出。首个失败终止链，任务为 `failed`。任务 gate 检查最后一步。 |
+| `parallel` | 1–4 个独立 run 共用任务说明和工作目录。逐个验收，收齐结果后报告。普通失败保留其他结果，任一失败则任务为 `failed`。 |
+| `escalate` | 依次尝试 1–4 个目标。每次检查 run 终态与 gate，首次通过即收口，全部失败进入 `blocked`。 |
+
+每个复合任务按所列目标各尝试一次。预算按已启动 run 求和。优先使用报告的 token／credit，用量缺失时沿用 v0.4 的字节估算及预估 credits。并发输出可能在两次检查间超过预算；发现超额后停止在途 run 并阻塞任务。停滞、越界、禁止动作及重启失去管道也会阻塞任务。并行写文件时请在任务说明中划定各自的文件范围，或使用只读任务。命令 gate 可在恢复时再次执行，请使用可重复的验收命令。
+
+`supervisor_status` 的 `children` 列出目标、runId、耗时（毫秒）、终态、简短摘要及适用的 gate 结果，`spent` 为累计预算用量。每个已启动 run 均可用 `agent_wait` 或 CLI `status <runId>` 查证。跳过或未获准启动的目标没有 runId。终态事件立即通知 Supervisor，由任务向发单的 Lead 发出一次汇总唤醒；完整逐项报告见 `supervisor_report` 和数据目录的 `supervisor/task-<id>.report.txt`。
+
+## DSH 原生子进程
+
+在 `providers.json` 的 `providers` 中加入以下条目。命令可用时，每个 run 通过独立的 ACP stdio 子进程执行。
+
+```json
+{"id":"dsh-local","type":"dsh-native","command":"dsh","profile":"acp"}
+```
+
+`args` 是原样传递的启动参数。适配器追加 `--profile <profile>`，默认 `acp`；所选 profile 需提供 ACP stdio。可选 `model` 设置默认模型，派单时的 `model` 优先。适配器依次执行 `initialize`、`session/new` 和 `session/prompt`，需要时通过 ACP 切换模型。文本分片写入输出日志，`end_turn` 表示成功，usage 保存服务实际返回的值。每个 run 结束后回收进程；需要交互授权的工具请求返回取消。
+
+Windows Desktop 随附的 `resources/runtime/cli/bin/dsh.cmd` 调用 Electron 的 Node 模式。在以下配置中将两处 `C:/DSH` 替换为实际安装目录，例如用户本地的 `Programs/DeepSeek Harness`。
+
+```json
+{"id":"dsh-local","type":"dsh-native","command":"C:/DSH/DeepSeek Harness.exe","args":["--expose-internals","C:/DSH/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"],"env":{"ELECTRON_RUN_AS_NODE":"1"},"profile":"acp"}
+```
+
+用 `dsh-agent-bridge run --agent dsh-local --prompt "Reply only OK" --sync` 验证账号与模型。Desktop 的 ACP profile 需要能访问所选模型路由的凭据。若握手、模型选择或推理失败，run 记录包含失败阶段和原因。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
 
 ## 监督与纠偏
 
@@ -72,9 +126,9 @@ DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
 daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
 
 1. 在原 profile 收齐在途结果并确认报告，退出 DSH Host，再用旧版 `dsh-agent-bridge supervisor stop` 停止 daemon。备份整个桥数据目录和本机 DSH profile 配置。
-2. 在同一 profile 用 `remove_bundle` 移除 v0.3.0，再用 `install_bundle` 安装本页 v0.4.0 tarball。保留原 `DSH_AGENT_BRIDGE_HOME` 和 `state.jsonl`；首次接入只需新增 `providers.json`。迁往其他本机 profile 时，保持原桥数据绝对路径（历史 run 引用绝对路径），在新 profile 配置相同环境变量，关闭旧 Host 后启动新 Host。
+2. 在同一 profile 用 `remove_bundle` 移除 v0.4.0，再用 `install_bundle` 安装本页 v0.5.0 tarball。保留原 `DSH_AGENT_BRIDGE_HOME` 和 `state.jsonl`；首次接入只需新增 `providers.json`。迁往其他本机 profile 时，保持原桥数据绝对路径（历史 run 引用绝对路径），在新 profile 配置相同环境变量，关闭旧 Host 后启动新 Host。
 3. 用 `agent_models`、`agent_tree` 和 `supervisor_report` 核对 provider、历史记录与报告游标，提交短任务验证 wake。
-4. 回滚时收齐 v0.4.0 结果，退出 Host，停止 daemon，另存本版数据。恢复升级前 profile 与数据备份，重新安装 [v0.3.0 tarball](https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.3.0/cobax-dsh-agent-bridge-0.3.0.tgz)，重启并核对历史。升级期间新增记录可在另存目录查阅。
+4. 回滚时收齐 v0.5.0 结果，退出 Host，停止 daemon，另存本版数据。恢复升级前 profile 与数据备份，重新安装 [v0.4.0 tarball](https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz)，重启并核对历史。升级期间新增记录可在另存目录查阅。
 
 daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 

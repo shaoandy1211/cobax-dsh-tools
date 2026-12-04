@@ -1,3 +1,4 @@
+import { smokeModes } from './smoke-modes.mjs';
 import { smokeProviders } from './smoke-providers.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -59,7 +60,9 @@ try {
   const exited = new Promise((resolve,reject) => mcp.once('error',reject).once('close',resolve));
   mcp.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n');
   assert.equal(await exited,0);
-  assert.ok(JSON.parse(lines.join('')).result.tools.some(t=>t.name==='agent_run'));
+  const advertised = JSON.parse(lines.join('')).result.tools;
+  assert.ok(advertised.some(t=>t.name==='agent_run'));
+  assert.deepEqual(advertised.find(t=>t.name==='supervisor_post').inputSchema.properties.mode.enum,['single','chain','parallel','escalate']);
   // Node -p reports the actual parent PID of the spawned CLI.
   const prompt = 'process.ppid';
   const { runId } = await run('run', '--agent', 'kimi', '--prompt', prompt);
@@ -81,7 +84,7 @@ try {
   assert.deepEqual(recentStats(history.reverse()), {
     count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
   });
-  assert.equal(core.version, '0.4.0');
+  assert.equal(core.version, '0.5.0');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -173,6 +176,7 @@ try {
     assert.equal(JSON.parse((await old('supervisor','status')).stdout).tasks[0].id,'legacy');
     assert.equal(JSON.parse((await old('notifications','list')).stdout).filter(n=>n.runId==='old').length,1);
   } finally { await old('supervisor','stop'); await rm(legacy,{recursive:true,force:true}); }
+  await smokeModes({home,core,sup,tool,cli,runCli:run,leadPost:spec=>tools.get('supervisor_post').execute(spec,lead)});
   console.log('PASS packed: direct parent',info.pid,'revived',revived.pid,'run',runId,'stale',interrupted.runId);
 
 } finally {

@@ -14,7 +14,7 @@ function info(s) {
   return { key, agent, cwd, model, sessionId, pid, hostPid: process.pid, busy: !!s.active, lastActivity, usage, dead };
 }
 
-async function request(s, method, params, timeoutMs) {
+export async function request(s, method, params, timeoutMs) {
   const reply = await s.client.request(method, params, timeoutMs);
   if (reply.__timeout) throw Object.assign(new Error(method + ' timed out'), { code: 'ETIMEDOUT' });
   if (reply.__closed) throw new Error(s.agent + ' ACP disconnected during ' + method);
@@ -77,7 +77,7 @@ function launch(key) {
   return s;
 }
 
-async function terminate(s) {
+export async function terminate(s) {
   if (!s.dead && s.child.pid) {
     if (process.platform === 'win32') {
       const kill = spawn('taskkill', ['/PID', String(s.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });

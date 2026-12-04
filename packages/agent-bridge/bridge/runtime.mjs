@@ -1,5 +1,6 @@
-import { registry, resolveProvider, cliInvocation, recentStats } from './providers.mjs';
+import { registry, resolveProvider, cliInvocation, recentStats, preferences } from './providers.mjs';
 import { chatCompletion, jsonlOutput } from './generic.mjs';
+import { runNative } from './native.mjs';
 import { spawn } from 'node:child_process';
 import { deliverWake } from './wake.mjs';
 import readline from 'node:readline';
@@ -17,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.4.0';
+const version = '0.5.0';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -266,13 +267,13 @@ export async function listModels({ refresh = false } = {}) {
   const history = [...runs.values()];
   for (const p of entries.values()) {
     const entry = catalog[p.id] ?? { models:p.models.map(id => ({id})) };
-    catalog[p.id] = { ...entry, id:p.id, type:p.type, capabilities:p.capabilities,
+    catalog[p.id] = { ...entry, id:p.id, type:p.type, capabilities:p.capabilities, modelMeta:p.modelMeta ?? {},
       available:status[p.id]?.ok ?? p.available, reason:status[p.id]?.error ?? p.reason ?? null,
       stats:recentStats(history.filter(r => r.agent === p.id)) };
   }
   if (configError) catalog.configError = configError;
   if (error) catalog.copilotDiscoveryError = error;
-  return catalog;
+  return Object.assign(catalog, preferences());
 }
 
 /** Resolve default model for an agent. */
@@ -338,10 +339,10 @@ const running = new Map();
 let terminalListener;
 export function onTerminal(listener) { terminalListener = listener; }
 
-export async function startRun(spec, { runId, supervised = false, beforeStart } = {}) {
+export async function startRun(spec, { runId, supervised = false, recordUnavailable = false, beforeStart } = {}) {
   const agent = spec.agent;
   const provider = resolveProvider(agent);
-  if (provider.available === false) throw Error(agent + ': ' + provider.reason);
+  if (!recordUnavailable && provider.available === false) throw Error(agent + ': ' + provider.reason);
   if (typeof spec.prompt !== 'string') throw Error('expected prompt text');
   const runMode = spec.runMode === 'sync' ? 'sync' : 'async';
   const id = runId ?? (crypto.randomUUID().slice(0, 8) + '-' + Date.now().toString(36));
@@ -349,20 +350,38 @@ export async function startRun(spec, { runId, supervised = false, beforeStart } 
   const dir = runDir(id);
   const catalog = spec.sessionKey || agent !== 'copilot' ? readJson(CATALOG_FILE) : await listModels().catch(() => null);
   const keyed = typeof spec.sessionKey === 'string' ? JSON.parse(spec.sessionKey) : null;
-  const model = spec.model || (spec.sessionKey ? keyed?.[2] ?? null : provider.type === 'builtin' ? defaultModel(agent, catalog) : provider.models[0] ?? null);
+  let model = spec.model;
+  if (!model) {
+    if (spec.sessionKey) model = keyed?.[2] ?? null;
+    else if (provider.type === 'builtin') model = defaultModel(agent,catalog);
+    else model = (provider.type === 'dsh-native' && provider.model) || provider.models[0] || null;
+  }
   const effort = EFFORTS.includes(spec.effort) ? spec.effort : provider.defaults?.effort ?? 'medium';
   const cwd = path.resolve(spec.cwd || keyed?.[1] || process.cwd());
   const key = spec.sessionKey && sessionKey({ agent, cwd, model });
   if (keyed && key !== spec.sessionKey) throw new Error('sessionKey does not match agent/cwd/model');
   const estimatedCredits = agent === 'copilot' ? copilotMultiplier(model, catalog) : 0;
 
+  let depth = 0;
+  const visited = new Set();
+  for (let ancestor = spec.parentId; ancestor; ancestor = runs.get(ancestor)?.parentId) {
+    if (visited.has(ancestor)) throw Error('cyclic run ancestry');
+    visited.add(ancestor);
+    depth++;
+    if (provider.type === 'dsh-native') {
+      if (!runs.has(ancestor)) throw Error('dsh-native requires a known parent run');
+      if (runs.get(ancestor).agent === agent) throw Error('recursive dsh-native provider');
+      if (depth > 2) throw Error('dsh-native maxDepth=2 exceeded');
+    }
+  }
   const record = {
     id,
+    ...(agent === 'kimi' ? {explicitModel:spec.explicitModel ?? !!spec.model} : {}),
     ...(spec.wakeRequested || spec.originSessionId ? { wakeRequested: true, originSessionId: spec.originSessionId || null } : {}),
     ...(spec.taskId ? { taskId: spec.taskId } : {}),
     ...(supervised ? { supervised: true } : {}),
     parentId: spec.parentId || null,
-    depth: Number(spec.depth ?? 0),
+    depth,
     agent,
     model,
     effort,
@@ -544,7 +563,7 @@ function buildInvocation(spec) {
   if (agent === 'kimi') {
     const found = findKimi();
     if (!found) throw new Error('kimi CLI not found');
-    return { command: found.path, args: ['-p', prompt], cwd };
+    return { command: found.path, args: [...(spec.explicitModel ? ['-m',model] : []),'-p', prompt], cwd };
   }
   if (agent === 'opencode') {
     const found = findOpencode();
@@ -587,6 +606,7 @@ async function executeRun(record, { timeoutMs, abort, provider }) {
   let result = '', patch, turnResult;
   try {
     fs.writeFileSync(record.outputFile, '');
+    if (provider.available === false) throw Error(record.agent + ': ' + provider.reason);
     if (stopRequested()) {
       patch = { status: 'stopped', error: 'stopped by caller' };
     } else if (record.sessionKey) {
@@ -604,6 +624,9 @@ async function executeRun(record, { timeoutMs, abort, provider }) {
         const status = turn.stopReason === 'end_turn' ? 'completed' : turn.stopReason === 'cancelled' ? 'stopped' : 'failed';
         patch = { status, usage: turn.usage, stopReason: turn.stopReason, error: status === 'failed' ? 'ACP stopped: ' + turn.stopReason : null };
       }
+    } else if (provider.type === 'dsh-native') {
+      ({ result, patch } = await runNative(provider, record, { timeoutMs, signal:abort.signal, streamText,
+        onSpawn:pid => writeRun(record.id,{pid,workerPid:pid}) }));
     } else if (provider.type === 'generic-http') {
       ({ result, patch } = await chatCompletion(provider, record, { signal:abort.signal, timeoutMs, streamText }));
     } else {
@@ -611,7 +634,7 @@ async function executeRun(record, { timeoutMs, abort, provider }) {
       const parser = generic && provider.output === 'jsonl' ? jsonlOutput(streamText) : null;
       const invocation = generic ? cliInvocation(provider, record) : buildInvocation(record);
       const res = await runProcess(invocation.command, invocation.args, {
-        cwd: record.cwd, input: invocation.input, env:invocation.env, timeoutMs, signal: abort.signal,
+        cwd: record.cwd, input: invocation.input, env:{...invocation.env,DSH_BRIDGE_PARENT_RUN:record.id}, timeoutMs, signal: abort.signal,
         onSpawn: pid => writeRun(record.id, { pid:pid ?? null, workerPid:pid ?? null }),
         onData: (channel, text) => {
           if (generic && channel === 'stderr') return;
@@ -851,6 +874,7 @@ export async function steerRun(args) {
   const started = await startRun({
     agent: record.agent,
     model: record.model ?? undefined,
+    explicitModel:record.explicitModel ?? false,
     effort: record.effort ?? undefined,
     cwd: record.cwd ?? undefined,
     title: args?.title ?? record.title ?? undefined,

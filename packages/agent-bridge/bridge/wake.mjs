@@ -13,11 +13,11 @@ export function leadOrigin(exec) {
   return { wakeRequested: true, originSessionId: session?.id ?? null };
 }
 
-export async function deliverWake({ originSessionId, taskId, title, runId, status, summary, file, startedAt, endedAt }) {
+export async function deliverWake({ originSessionId, taskId, title, runId, runIds, status, summary, file, startedAt, endedAt }) {
   const elapsed = Math.max(0, Math.round((Date.parse(endedAt) - Date.parse(startedAt)) / 1000));
   const label = { completed: '完成', failed: '失败', blocked: '阻塞' }[status];
   const text = [
-    `【协作桥】任务 ${line([taskId, title].filter(Boolean).join(' / '), 120)} 已${label}（run ${runId || '未启动'}，耗时 ${elapsed} 秒）。`,
+    `【协作桥】任务 ${line([taskId, title].filter(Boolean).join(' / '), 120)} 已${label}（run ${runId || runIds?.join(', ') || '未启动'}，耗时 ${elapsed} 秒）。`,
     '结果摘要：' + (line(summary, 240) || status),
     '结果文件：' + file.replace(/[\r\n]/g, ' '),
     '请立即收口/继续下一步。',

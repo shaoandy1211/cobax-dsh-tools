@@ -2,24 +2,26 @@
 
 把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 接入方式见[配置示例](packages/agent-bridge/docs/DETAIL.md#如何接入一个新智能体)。
 
-## 安装 v0.4.0
+## 安装 v0.5.0
+
+Leader 可用 `agent_models` 查看人工填写的模型能力、成本和用户偏好，通过 `supervisor_post` 指定单次执行、串行传递、并行比较或逐档验收。配置及完整任务示例见[协作桥使用说明](packages/agent-bridge/docs/DETAIL.md#四种执行模式)。
 
 在 DSH 插件页点 **添加** → 粘贴下方 tarball URL → **安装**。DSH 自动安装依赖并选择 bundle，无需手动运行 pnpm。插件没有必需的第三方 npm 运行时依赖。使用前请先安装并登录至少一个代理 CLI。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
 ```
 
 也可以让 DSH 调用 `plugin_manager`，每次提交一个 tarball：
 
 ```json
-{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz","enabled":true}
+{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz","enabled":true}
 ```
 
-使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.4.0`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
+使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.5.0`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.4.0/cobax-dsh-agent-bridge-0.4.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.0/cobax-dsh-agent-bridge-0.5.0.tgz
 ```
 
 安装后可在对话中说：“用 Codex 概括当前目录的 README，限三条，不改文件，完成后把结果发给我。” 用 `agent_run` 获取运行 ID，用 `agent_wait` 读取结果。长任务可用 `supervisor_post` 提交。[完整工具与首次使用指引](packages/agent-bridge/docs/DETAIL.md)

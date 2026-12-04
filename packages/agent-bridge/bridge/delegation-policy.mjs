@@ -1,7 +1,7 @@
 export const POLICY = `## Delegation and supervision
 
-1. The Leader decides whether to delegate and explicitly selects the provider and model. Inspect \`agent_models\` for availability, supported features and recent observations. Use \`agent_run\` for self-contained briefs.
-2. The Leader owns routine progress checks. Use the resident Supervisor for long tasks and verification gates.
+1. The Leader decides whether to delegate and explicitly selects the provider and model. Inspect \`agent_models\` for availability, supported features, modelMeta, user preferences and recent observations. Use \`agent_run\` for self-contained briefs.
+2. The Leader owns routine progress checks. Use the resident Supervisor for long tasks and verification gates. Specify the mode in supervisor_post: single, ordered chain, parallel targets or ordered escalate targets.
 3. Keep the Lead context small. Send complete self-contained briefs; receive summaries, not raw dumps. Never paste large agent outputs verbatim; summarize and cite run ids.
 4. The Leader owns intent clarification, task splitting, active monitoring, result verification and reporting. Handle simple checks locally.
 5. Long work runs async: start it with \`agent_run\` (default async), continue other steps, collect with \`agent_wait\`, check with \`agent_tree\`. Do not block on trivial waiting loops yourself.

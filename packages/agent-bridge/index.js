@@ -12,6 +12,7 @@
 import { startWakeHost } from './bridge/wake-host.mjs'
 import { leadOrigin } from './bridge/wake.mjs'
 import http from 'node:http'
+import { postSchema } from './bridge/task-spec.mjs'
 import { POLICY } from './bridge/delegation-policy.mjs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -101,13 +102,9 @@ export function apply(ctx, config) {
   let supervisorPromise
   const loadSupervisor = () => supervisorPromise ??= import(pathToFileURL(path.join(path.dirname(bridgePath), 'supervisor.mjs')).href + '?plugin=' + Date.now())
   const disposers = []
-  const str = { type: 'string' }, num = { type: 'number' }, strings = { type: 'array', items: str }
-  const postFields = { id:str, title:str, prompt:str, cwd:str, agent:str,
-    model:str, effort:str, runId:str, deps:strings, maxRetries:num, stallMs:num, timeoutMs:num, allowedPaths:strings,
-    forbiddenActions:strings, planSteps:strings, gate:{type:'object',properties:{cmd:str,regex:str}},
-    budget:{type:'object',properties:{maxTokens:num,maxCredits:num}} }
+  const str = { type: 'string' }, num = { type: 'number' }
   for (const [name, description, fields, required, run] of [
-    ['post','Post an idempotent supervised task.',postFields,['id','title','prompt','agent','cwd'],(m,a) => m.postTask(a)],
+    ['post','Post an idempotent single, chain, parallel or escalate task using explicit targets.',postSchema.properties,postSchema.required,(m,a) => m.postTask(a)],
     ['status','Read daemon and task states.',{},[],m => m.supervisorStatus()],
     ['report','Read up to six new task summaries and the next cursor.',{since:num},[],(m,a) => m.taskReport(a)],
     ['ack','Acknowledge a report cursor or one task.',{cursor:num,taskId:str},[],(m,a) => m.ackTasks(a.taskId ?? a.cursor)],
@@ -127,7 +124,7 @@ export function apply(ctx, config) {
 
   disposers.push(ctx.tools.register(textTool(
     'agent_models',
-    'List configured providers, models, capabilities, availability and recent run statistics for the Leader.',
+    'List configured providers, models, capabilities, modelMeta, preferences, availability and recent run statistics for the Leader.',
     { type: 'object', properties: { refresh: { type: 'boolean', description: 'Re-discover the Copilot catalog instead of using the one-hour cache.' } } },
     async (args) => {
       const bridge = await loadBridge()
