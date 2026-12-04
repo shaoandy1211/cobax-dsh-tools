@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Delegation policy",
-    "description": "Adds a hard rule to every system prompt: save metered Lead tokens by delegating bulk work to the subscription-backed Codex, Kimi and Copilot agents.",
-    "detail": "docs/DETAIL.md"
-  }
-}

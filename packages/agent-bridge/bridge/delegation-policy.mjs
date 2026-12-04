@@ -1,14 +1,4 @@
-/**
- * Injects the delegation policy into every system prompt.
- *
- * The Lead conversation runs on metered DeepSeek API tokens while Codex,
- * Kimi and Copilot are subscription-backed and would otherwise sit unused.
- * Keeping the rule in the system prompt makes it apply every turn, instead of
- * relying on the model remembering a past instruction.
- */
-export const inject = ['systemPrompt']
-
-const POLICY = `## Delegation policy (hard rule for this deployment)
+export const POLICY = `## Delegation policy (hard rule for this deployment)
 
 This Lead session runs on metered API tokens. Codex, Kimi and Copilot are subscription-backed flat-rate channels that the user has already paid for; unused capacity is wasted money. Therefore:
 
@@ -25,12 +15,3 @@ This Lead session runs on metered API tokens. Codex, Kimi and Copilot are subscr
 10. **Never drop a delegated result.** When a delegated run finishes, its result must be collected in the same or the immediately following turn, then reported and acted on (continue the user's goal, dispatch the next step, or fix the failure). Before ending a turn with runs still pending, either keep waiting with \`agent_wait\`/\`agent_tail\` until they finish, or explicitly list the pending run ids and the next checkpoint. A finished run that is never collected is wasted work and a broken promise to the user: treat it as a bug, not as background noise.
 11. **Own the goal loop.** For a multi-step user goal: keep a live plan, dispatch one or more subagents per step, collect every result (rule 10), verify it against the goal, adjust the plan, and continue until the goal is achieved or genuinely blocked. Do not stop after one dispatch. If a subagent's output is insufficient, re-dispatch with corrected instructions instead of abandoning the task. Make the loop visible to the user in short checkpoint reports.
 12. Prefer DSH-native subagents (\`subagent\`/\`subagent_fork\`) when a completion callback is required, because native subagents wake this session on completion; bridge runs need explicit collection with \`agent_wait\`/\`agent_tail\`.`
-
-export function apply(ctx) {
-  return ctx.effect(() => ctx.systemPrompt.section({
-    name: 'delegation:policy',
-    order: 900,
-    interpolate: false,
-    text: POLICY,
-  }), 'delegation-policy: section')
-}

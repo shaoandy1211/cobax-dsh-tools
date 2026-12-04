@@ -1,7 +1,7 @@
 /**
  * DSH host plugin: multi-agent bridge.
  *
- * One plugin delivers three things:
+ * The plugin contributes a delegation policy and:
  *   1. tools — agent_models / agent_run / agent_wait / agent_status / agent_tree / agent_stop / agent_tail / agent_steer / agent_nudge / agent_inbox / agent_usage;
  *   2. a loopback HTTP endpoint that feeds the composer Aerial dock;
  *   3. the client dock itself (see client.js).
@@ -11,11 +11,12 @@
  */
 import http from 'node:http'
 import fs from 'node:fs'
+import { POLICY } from './bridge/delegation-policy.mjs'
 import { dataDir } from './bridge/sessions.mjs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-export const inject = ['tools']
+export const inject = ['tools', 'systemPrompt']
 
 const DEFAULT_BRIDGE = fileURLToPath(new URL('./bridge/bridge.mjs', import.meta.url))
 const DEFAULT_USAGE = fileURLToPath(new URL('./bridge/usage.mjs', import.meta.url))
@@ -127,6 +128,13 @@ function formatKimi(kimi) {
 }
 
 export function apply(ctx, config) {
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'delegation:policy',
+    order: 900,
+    interpolate: false,
+    text: POLICY,
+  }), 'delegation-policy: section')
+
   const bridgePath = config?.bridgePath ?? DEFAULT_BRIDGE
   const usageModule = config?.usageModule ?? DEFAULT_USAGE
   const port = Number(config?.port ?? 39520)

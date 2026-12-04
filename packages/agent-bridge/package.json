@@ -1,8 +1,8 @@
 {
   "name": "@cobax/dsh-agent-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
-  "description": "Delegate tasks to Copilot, Codex, Kimi and OpenCode agents, watch the run tree under the composer, and read remaining quota.",
+  "description": "Delegate to local agent CLIs, supervise long tasks, correct drift and collect results in DSH.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

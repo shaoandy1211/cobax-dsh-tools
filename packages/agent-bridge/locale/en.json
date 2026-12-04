@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Agent bridge",
-    "description": "One plugin: delegate tasks to Copilot, Codex, Kimi and OpenCode, see who is running what under the composer, and read the remaining quota of every channel.",
+    "title": "Agent collaboration bridge",
+    "description": "Delegate from DSH chat to your signed-in Codex, Kimi or Copilot CLI. Track progress below the composer, use the resident Supervisor to monitor long tasks, correct drift and collect results.",
     "detail": "docs/DETAIL.md"
   }
 }

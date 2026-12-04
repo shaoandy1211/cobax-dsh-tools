@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (2026-12-04)
+
+- Install the bridge, workers, Supervisor and delegation prompt in a single DSH bundle.
+- Show the localized plugin name, Cobax orbit icon and bilingual getting-started guide in Plugin Manager.
+
 ## 0.1.0 (2026-12-04)
 
 - Package the DSH tools, composer dock, CLI, workers and supervisor together. Ship the delegation policy as an independently installable bundle.

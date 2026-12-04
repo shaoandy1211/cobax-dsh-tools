@@ -1,3 +1,0 @@
-- insert:
-    - id: delegation-policy
-      name: '@cobax/dsh-plugin-delegation-policy'

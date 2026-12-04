@@ -1,85 +1,42 @@
-# Cobax DSH tools
+# Agent 协作桥
 
-Install two DeepSeek Harness bundles from their versioned GitHub Release tarballs. Both use Node.js 22 or later and have zero required third-party npm runtime dependencies.
+在 DSH 对话中把任务派给本机的 Codex、Kimi 或 Copilot，由常驻 Supervisor 跟踪长任务、纠正偏离并收集结果。v0.1.1 将派单工具、运行面板、CLI、worker、Supervisor 和系统提示词策略装入同一个插件。
 
-| Package | Provides |
-| --- | --- |
-| `@cobax/dsh-agent-bridge` | DSH delegation tools, composer dock, CLI, local workers, ACP sessions and the supervisor |
-| `@cobax/dsh-plugin-delegation-policy` | Optional system-prompt rules for routing work to subscription-backed agents |
+## 安装 v0.1.1
 
-## Install on a new computer
-
-**Inside DSH**, send the following instruction as one message. The plugin manager accepts one spec per call and applies each bundle to the active profile.
+在 DSH 插件页点 **添加** → 粘贴下方 tarball URL → **安装**。DSH 自动安装依赖并选择 bundle，无需手动运行 pnpm。插件没有必需的第三方 npm 运行时依赖。使用前请先安装并登录至少一个代理 CLI。
 
 ```text
-Use plugin_manager with action install_bundle and enabled=true for each of these two targets: https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.0/cobax-dsh-agent-bridge-0.1.0.tgz and https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.0/cobax-dsh-plugin-delegation-policy-0.1.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz
 ```
 
-**From a terminal**, open DeepSeek Harness Desktop once to initialize its profile, then fully quit it. With the DSH CLI on PATH, install both bundles in one command and reopen Desktop.
+也可以让 DSH 调用 `plugin_manager`，每次提交一个 tarball：
+
+```json
+{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz","enabled":true}
+```
+
+使用终端时先退出 Desktop，再执行以下命令并重新打开。插件页、管理工具和 CLI 也接受 npm spec（例如 `@cobax/dsh-agent-bridge@0.1.1`），前提是所用 registry 已发布该版本。本次公开分发使用 GitHub Release tarball。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.0/cobax-dsh-agent-bridge-0.1.0.tgz https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.0/cobax-dsh-plugin-delegation-policy-0.1.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.1/cobax-dsh-agent-bridge-0.1.1.tgz
 ```
 
-The bridge can also be installed on its own. For offline installation, download both Release assets first and pass their local tarball paths to the same command. The plugin manager also accepts an absolute path to a tarball or to an extracted `package/` directory. Directory installs need to retain their source directory.
+安装后可在对话中说：“用 Codex 概括当前目录的 README，限三条，不改文件，完成后把结果发给我。” 用 `agent_run` 获取运行 ID，用 `agent_wait` 读取结果。长任务可用 `supervisor_post` 提交。[完整工具与首次使用指引](packages/agent-bridge/docs/DETAIL.md)
 
-On a machine without DSH, install the standalone bridge in a Node project with `pnpm add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.1.0/cobax-dsh-agent-bridge-0.1.0.tgz` and run `pnpm exec dsh-agent-bridge status`.
+## 升级与卸载
 
-## Configure and verify
+先结束任务并收集结果，运行已安装的 `dsh-agent-bridge supervisor stop`。在 DSH 中调用 `remove_bundle` 移除旧包，再用 `install_bundle` 安装新版；仅卸载时，到移除旧包为止。若 Desktop 提示重启，重启后检查 `list_bundles` 和 `list_plugins`。从旧版或开发链接迁移时按已安装的包名逐个移除。运行记录保存在 `~/.dsh-agent-bridge`。
 
-The bundle patches register the plugins, and the bridge resolves its modules relative to its installed entry point. The DSH host provides tool registration, system prompts, slots and the browser React runtime. Install and authenticate only the external agent CLIs you intend to use. Executable discovery is primarily Windows-oriented. Set `CODEX_BIN`, `KIMI_BIN`, `OPENCODE_BIN`, `COPILOT_LOADER` (Copilot's npm loader JS) or `GH_BIN` when a channel lives elsewhere.
+## 从源码验证
 
-Runs, logs, model cache, session endpoints and supervisor state live in `~/.dsh-agent-bridge`. To override this location, set `DSH_AGENT_BRIDGE_HOME` in the environment of both DSH and the CLI before launch. The legacy `AGENT_BRIDGE_DATA_DIR` remains a fallback. Use the same absolute data directory across processes.
-
-Check for both packages with the DSH `plugin_manager` action `list_bundles`. For a standalone install or from the profile directory:
-
-```sh
-pnpm exec dsh-agent-bridge status
-pnpm exec dsh-agent-bridge supervisor start
-pnpm exec dsh-agent-bridge status
-pnpm exec dsh-agent-bridge supervisor stop
-```
-
-An idle installation returns `{"online":false}`. After startup, status includes the daemon PID. Supply a run ID to read its record. The dock connects to port 39520 on loopback. Its read-only HTTP API exposes run summaries and usage with permissive CORS. Use it on a trusted desktop.
-
-## Upgrade or migrate
-
-Finish active jobs, then stop the supervisor from the old install. In DSH, use `remove_bundle` with each installed package name and repeat `install_bundle` with the new versioned asset URLs. For the CLI, quit Desktop, run the following removal command, then repeat the installation command with the new URLs and reopen Desktop. The bridge data directory persists across package upgrades.
-
-```sh
-dsh plugin --profile desktop remove @cobax/dsh-agent-bridge @cobax/dsh-plugin-delegation-policy
-```
-
-For a migration from the development links, use `@local/dsh-plugin-agent-bridge` and `@local/dsh-plugin-delegation-policy` as the removal targets. Remove any manually added old plugin entries or overrides for `bridgePath` and `usageModule` before enabling the new bundles. Install the new bundles into the same profile.
-
-### After npm registry publication
-
-Use `plugin_manager` action `install_bundle` with target `@cobax/dsh-agent-bridge@0.1.0` or `@cobax/dsh-plugin-delegation-policy@0.1.0`. The CLI syntax on Desktop 0.2.2-rc.5 is:
-
-```sh
-dsh plugin --profile desktop add @cobax/dsh-agent-bridge@0.1.0 @cobax/dsh-plugin-delegation-policy@0.1.0
-```
-
-On a different host that documents the shorter `install` alias, the bridge command is `dsh plugin install @cobax/dsh-agent-bridge@0.1.0`. Check that host's help before using it. Version 0.1.0 is distributed here as tarballs.
-
-## Troubleshooting
-
-- **CLI syntax or missing profile** — run `dsh plugin --help` and check the target profile name. On Desktop 0.2.2-rc.5 the CLI forwards pnpm arguments and requires `--profile`.
-- **Dock unavailable** — check `http://127.0.0.1:39520/health` and close any older instance occupying the port. The bundled client uses port 39520.
-- **Channel unavailable** — run `pnpm exec dsh-agent-bridge agents`, check the corresponding executable and authenticate that provider on this machine.
-- **Supervisor appears offline** — use `supervisor start`, then check that DSH and the shell share a writable data directory. An offline supervisor is normal before first use.
-
-## Verify packed artifacts from source
-
-Run these commands at the repository root. For the last two lines, replace `<consumer>` with a newly created Node project outside the workspace. Give pnpm the absolute paths of both locally packed tarballs.
+在仓库根目录使用 Node.js 22 或以上版本，将 tarball 安装到 workspace 外的新目录。将下方占位符换成绝对路径。
 
 ```sh
 mkdir dist
-npm pack ./packages/agent-bridge ./packages/delegation-policy --pack-destination dist --ignore-scripts
-pnpm --dir <consumer> add --offline --ignore-scripts <bridge.tgz> <policy.tgz>
+npm pack ./packages/agent-bridge --pack-destination dist --ignore-scripts
+npm install --prefix <consumer> --offline --ignore-scripts --no-audit --no-fund <tarball>
 node scripts/smoke-packed.mjs <consumer>
 ```
 
-The smoke test uses a temporary data directory and a local Node process as the provider fixture. It starts the real supervisor from an asynchronous worker, verifies that the worker exits while the daemon remains responsive, then stops the daemon.
-
-MIT licensed.
+MIT License.

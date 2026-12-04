@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "智能体协作桥",
-    "description": "一个插件搞定：派单给 Copilot/Codex/Kimi/OpenCode、输入框下方鸟瞰哪个智能体在跑什么任务、查询各通道剩余额度。",
+    "title": "Agent 协作桥",
+    "description": "在 DSH 对话中把任务派给本机已登录的 Codex、Kimi 或 Copilot，在输入框下方查看进度。让常驻 Supervisor 监督长任务，在跑偏时纠正，并收集结果。",
     "detail": "docs/DETAIL.md"
   }
 }
