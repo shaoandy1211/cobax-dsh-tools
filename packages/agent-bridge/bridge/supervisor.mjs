@@ -76,6 +76,8 @@ export const supervisorStatus = () => call('status');
 export async function postTask(spec) {
   const info = await ensureSupervisor();
   if (spec.mode && spec.mode !== 'single' && !info.taskModes?.includes(spec.mode)) throw Error('daemon does not support requested mode; drain and upgrade it');
+  if ((spec.steps || spec.targets)?.some?.(n => n?.steps || n?.targets) && !(info.taskDepth >= 2))
+    throw Error('daemon does not support nested tasks; drain and upgrade it');
   return request(readEndpoint(), 'post', {...spec,parentId:process.env.DSH_BRIDGE_PARENT_RUN || spec.parentId});
 }
 export const taskReport = ({ since = 0 } = {}) => call('report', since);

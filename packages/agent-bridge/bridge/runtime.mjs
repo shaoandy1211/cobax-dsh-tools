@@ -18,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.5.1';
+const version = '0.6.0';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------

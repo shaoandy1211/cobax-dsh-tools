@@ -104,7 +104,7 @@ export function apply(ctx, config) {
   const disposers = []
   const str = { type: 'string' }, num = { type: 'number' }
   for (const [name, description, fields, required, run] of [
-    ['post','Post an idempotent single, chain, parallel or escalate task using explicit targets.',postSchema.properties,postSchema.required,(m,a) => m.postTask(a)],
+    ['post','Post an idempotent single, chain, parallel or escalate task using explicit targets, with up to two composite levels and eight leaf runs.',postSchema.properties,postSchema.required,(m,a) => m.postTask(a)],
     ['status','Read daemon and task states.',{},[],m => m.supervisorStatus()],
     ['report','Read up to six new task summaries and the next cursor.',{since:num},[],(m,a) => m.taskReport(a)],
     ['ack','Acknowledge a report cursor or one task.',{cursor:num,taskId:str},[],(m,a) => m.ackTasks(a.taskId ?? a.cursor)],
@@ -198,7 +198,7 @@ export function apply(ctx, config) {
 
   disposers.push(ctx.tools.register(textTool(
     'agent_stop',
-    'Stop one running delegated run.',
+    'Stop a delegated run by ID or the entire task using task:<id>.',
     { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
     async (args) => {
       const bridge = await loadBridge()

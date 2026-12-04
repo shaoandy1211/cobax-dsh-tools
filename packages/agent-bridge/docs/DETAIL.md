@@ -2,20 +2,20 @@
 
 把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 Leader 通过 `agent_models` 查看能力、可用性和统计，显式指定派单目标。
 
-[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.5.1/docs/INSTALL.md)
+[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.6.0/docs/INSTALL.md)
 
 ## 一键安装
 
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.1/cobax-dsh-agent-bridge-0.5.1.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.0/cobax-dsh-agent-bridge-0.6.0.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.5.1`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.6.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.5.1/cobax-dsh-agent-bridge-0.5.1.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.0/cobax-dsh-agent-bridge-0.6.0.tgz
 ```
 
 ## 第一次派单
@@ -75,11 +75,32 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 | `parallel` | 1–4 个独立 run 共用任务说明和工作目录。逐个验收，收齐结果后报告。普通失败保留其他结果，任一失败则任务为 `failed`。 |
 | `escalate` | 依次尝试 1–4 个目标。每次检查 run 终态与 gate，首次通过即收口，全部失败进入 `blocked`。 |
 
-每个复合任务按所列目标各尝试一次。预算按已启动 run 求和。优先使用报告的 token／credit，用量缺失时沿用 v0.4 的字节估算及预估 credits。并发输出可能在两次检查间超过预算；发现超额后停止在途 run 并阻塞任务。停滞、越界、禁止动作及重启失去管道也会阻塞任务。并行写文件时请在任务说明中划定各自的文件范围，或使用只读任务。命令 gate 可在恢复时再次执行，请使用可重复的验收命令。
+复合任务按所列顺序选择目标，默认每个目标尝试一次。预算按已启动 run 求和。优先使用报告的 token／credit，用量缺失时沿用 v0.4 的字节估算及预估 credits。并发输出可能在两次检查间超过预算；发现超额后停止在途 run 并阻塞任务。停滞、越界、禁止动作及重启失去管道也会阻塞任务。并行写文件时请在任务说明中划定各自的文件范围，或使用只读任务。命令 gate 可在恢复时再次执行，请使用可重复的验收命令。
 
 `supervisor_status` 的 `children` 列出目标、runId、耗时（毫秒）、终态、简短摘要及适用的 gate 结果，`spent` 为累计预算用量。每个已启动 run 均可用 `agent_wait` 或 CLI `status <runId>` 查证。跳过或未获准启动的目标没有 runId。终态事件立即通知 Supervisor，由任务向发单的 Lead 发出一次汇总唤醒；完整逐项报告见 `supervisor_report` 和数据目录的 `supervisor/task-<id>.report.txt`。
 
 展开 Aerial 的任务行可以查看模式、已收口步数与当前步骤，以及子 run 的角色、agent、model、状态、耗时和简短摘要。点击“完成”可查看近期已结束的任务。
+
+### 嵌套任务
+
+将下例与任务的 `id`、`title`、`prompt`、绝对路径 `cwd` 一起提交给 `supervisor_post`。CLI 从同一份 JSON 读取，例如 `dsh-agent-bridge supervisor post task.json`。
+
+```json
+{"mode":"chain","steps":[
+  {"role":"plan","agent":"kimi"},
+  {"role":"implement","mode":"parallel","targets":[{"agent":"codex"},{"agent":"claude-code"}]},
+  {"role":"review","agent":"kimi"},
+  {"role":"fix","mode":"escalate","targets":[{"agent":"codex"},{"agent":"codex","model":"gpt-6.2-astra"}]}
+]}
+```
+
+- 根与一层子组均可使用三种组合模式。第三层组合节点在提交时返回错误。整树最多 8 个叶子，超过上限的任务直接进入 `blocked`。重试也占用整树的 8 次启动额度。
+- 并行目标共用输入，完整结果按声明顺序附上目标标签后合并。chain 输出最后一步结果，escalate 输出首个通过 gate 的结果。父链将子组的完整输出传给下一步。并行分支普通失败时仍收齐其他分支。
+- 每个节点可指定 `timeoutMs`、`maxRetries` 和 `gate`。子节点继承最近的超时与重试设置，运行受祖先本次尝试的截止时间约束。组任务默认重试 0 次。组重试会重新执行该组。顶层 single 保留原有重试和纠偏行为。
+- chain 的 gate 检查最后一步，parallel 的 gate 分别检查目标，escalate 的 gate 检查每一档。并行子组作为父节点的验收目标时，父 gate 检查其汇总输出。
+- 根预算 `budget.maxTokens` 和 `budget.maxCredits` 累计所有在途、已完成、失败及重试 run 的用量。启动前和运行中检查，超限停止整树并进入 `blocked`。未提供实际用量的通道沿用估算值，实际计费可能晚于停止。
+- CLI 用 `dsh-agent-bridge supervisor stop <taskId>` 停止整树。MCP 或桌面工具使用 `agent_stop({"runId":"task:<taskId>"})`。无参数的 `supervisor stop` 仍用于排空并关闭 daemon。
+- `/state`、`/progress` 的任务行包含 `tree`。组合节点用 `nodeId` 定位，`runId` 仅对应实际启动的叶子。报告记录节点状态、耗时及摘要；任务唤醒包含根状态与失败节点，即使后续换档成功也保留失败证据。
 
 ## DSH 原生子进程
 
@@ -91,7 +112,7 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 
 `args` 是原样传递的启动参数。适配器追加 `--profile <profile>`，默认 `acp`；所选 profile 需提供 ACP stdio。可选 `model` 设置默认模型，派单时的 `model` 优先。适配器依次执行 `initialize`、`session/new` 和 `session/prompt`，需要时通过 ACP 切换模型。文本分片写入输出日志，`end_turn` 表示成功，usage 保存服务实际返回的值。每个 run 结束后回收进程；需要交互授权的工具请求返回取消。
 
-在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.5.1/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
+在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.6.0/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
 
 ## 监督与纠偏
 
@@ -123,7 +144,7 @@ DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
 
 daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
 
-升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.5.1/docs/INSTALL.md)。
+升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.6.0/docs/INSTALL.md)。
 
 daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 

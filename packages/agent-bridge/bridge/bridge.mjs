@@ -12,7 +12,7 @@ export function startRun(spec) {
 export const waitRun = (...args) => call('runtime', ['waitRun', ...args]);
 export const readRun = (...args) => call('runtime', ['readRun', ...args]);
 export const runTree = (...args) => call('runtime', ['runTree', ...args]);
-export const stopRun = (...args) => call('runtime', ['stopRun', ...args]);
+export const stopRun = id => typeof id === 'string' && id.startsWith('task:') ? call('stopTask',id.slice(5)) : call('runtime',['stopRun',id]);
 export const listNotifications = (...args) => call('runtime', ['listNotifications', ...args]);
 export const ackNotifications = (...args) => call('runtime', ['ackNotifications', ...args]);
 export const nudgeRun = (...args) => call('runtime', ['nudgeRun', ...args]);
@@ -73,7 +73,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'agent_stop',
-    description: 'Stop a running run by id.',
+    description: 'Stop a run by ID or an entire task using task:<id>.',
     inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
   },
 ];
@@ -140,4 +140,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.5.1';
+export const version = '0.6.0';

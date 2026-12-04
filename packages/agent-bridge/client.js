@@ -89,11 +89,14 @@ window.__ModuleLoader__.load({
           h('span', {style:{border,borderRadius:8,padding:'0 5px'}}, task.mode),
           ' ', task.title, ' · ', task.settled + '/' + task.total, ' · ', task.status,
           task.currentSteps.length ? ' · ' + T('step ', '步骤 ') + task.currentSteps.join(', ') : ''),
-        task.children.map(c => h('div', {key:c.step,style:{paddingLeft:14,overflowWrap:'anywhere'}},
-          [c.step,c.role,c.agent,c.model || T('provider default','默认模型'),c.status,
+        task.children.map(render));
+      function render(c) {
+        return h('div', {key:c.nodeId || c.step,style:{paddingLeft:14,overflowWrap:'anywhere'}},
+          [c.step,c.role,c.agent || c.mode,c.children?.length ? null : c.model || T('provider default','默认模型'),c.status,
             c.durationMs == null ? null : c.durationMs + 'ms',c.runId].filter(Boolean).join(' · '),
           c.progress || c.summary ? h('div',{style:{color:muted,display:'-webkit-box',WebkitBoxOrient:'vertical',
-            WebkitLineClamp:c.progress ? 1 : 3,overflow:'hidden'}}, c.progress || c.summary) : null)));
+            WebkitLineClamp:c.progress ? 1 : 3,overflow:'hidden'}}, c.progress || c.summary) : null,c.children?.map(render));
+      }
     }
 
     function AerialDock(props) {

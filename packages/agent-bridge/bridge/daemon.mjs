@@ -1,5 +1,5 @@
-import { validateMode, modes } from './task-spec.mjs';
-import { inspectGroup, passesGate } from './task-modes.mjs';
+import { validateMode, modes, leafLimit } from './task-spec.mjs';
+import { inspectGroup, passesGate, makeTree, nodes, cancelTree, treeReport } from './task-modes.mjs';
 import { deliverWake } from './wake.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ const atomic = (file, data) => {
 
 function validate(s, tasks) {
   if (!s || !/^[\w-]{1,80}$/.test(s.id) || typeof s.id !== 'string') throw Error('invalid task id');
-  validateMode(s);
+  const leaves = validateMode(s);
   if (![s.prompt,s.title,s.cwd].every(v => typeof v === 'string' && v.trim()))
     throw Error('expected agent, title, prompt and cwd');
   if (!path.isAbsolute(s.cwd) || !fs.statSync(s.cwd).isDirectory()) throw Error('expected absolute cwd directory');
@@ -43,10 +43,6 @@ function validate(s, tasks) {
     if (v !== undefined && (!Number.isFinite(v) || v < min || (k !== 'maxCredits' && !Number.isSafeInteger(v)))) throw Error('invalid ' + k);
   }
   if (s.budget && (!Object.keys(s.budget).length || Object.keys(s.budget).some(k => !['maxTokens','maxCredits'].includes(k)))) throw Error('invalid budget');
-  if (s.gate) {
-    if (Object.keys(s.gate).length !== 1 || !(typeof s.gate.cmd === 'string' && s.gate.cmd.trim() || typeof s.gate.regex === 'string')) throw Error('expected one gate cmd or regex');
-    if ('regex' in s.gate) new RegExp(s.gate.regex);
-  }
   const seen = new Set();
   function cyclic(id) {
     if (id === s.id) return true;
@@ -55,23 +51,42 @@ function validate(s, tasks) {
     return tasks.get(id)?.spec.deps?.some(cyclic);
   }
   if (s.deps?.some(cyclic)) throw Error('dependency cycle');
+  return leaves;
 }
 
 const publicMethods = new Set('agentStatus listModels accountUsage startRun waitRun readRun runTree stopRun listNotifications ackNotifications nudgeRun tailRun steerRun resultText'.split(' '));
 
+function singleRunIds(t) {
+  const spec = t.spec, ids = [t.intent?.id || t.runId || spec.runId];
+  let parent = t.intent?.parent || runs.get(ids[0])?.parentId;
+  while (parent && !ids.includes(parent) && (parent === spec.runId || runs.get(parent)?.taskId === spec.id)) {
+    ids.unshift(parent);
+    parent = runs.get(parent)?.parentId;
+  }
+  return ids;
+}
+
 // Project only display fields. Never read result files during a dock poll.
 function dockTask(t) {
   const spec = t.spec, mode = spec.mode || 'single';
-  const items = spec.steps || spec.targets || [spec];
-  const singleIds = [];
-  if (mode === 'single') {
-    singleIds.push(t.intent?.id || t.runId || spec.runId);
-    let parent = t.intent?.parent || runs.get(singleIds[0])?.parentId;
-    while (parent && !singleIds.includes(parent) && (parent === spec.runId || runs.get(parent)?.taskId === spec.id)) {
-      singleIds.unshift(parent);
-      parent = runs.get(parent)?.parentId;
+  if (t.tree && mode !== 'single') {
+    function project(n,i) {
+      const run = runs.get(n.runId);
+      return {...n,step:i+1,runId:run?.id || null,model:run?.model || n.model,
+        status:n.status,
+        durationMs:n.status === 'running' ? Date.now()-n.startedAt : n.durationMs,
+        elapsedMs:n.durationMs,progress:compact(n.progress?.detail),children:n.children.map(project)};
     }
+    const tree = project(t.tree,0);
+    const children = tree.children.map(c => c.reviewing ? {...c,status:'review'} : c);
+    const current = children.filter(c => ['running','review'].includes(c.status)).map(c => c.step);
+    const next = children.find(c => c.status === 'pending');
+    return {id:spec.id,title:compact(spec.title),mode,status:t.status,tree,children,total:children.length,
+      settled:children.filter(c => !['running','review','pending'].includes(c.status)).length,
+      currentSteps:current.length || !next || t.report ? current : [next.step],summary:compact(t.summary)};
   }
+  const items = spec.steps || spec.targets || [spec];
+  const singleIds = mode === 'single' ? singleRunIds(t) : [];
   const children = (mode === 'single' ? singleIds.map(() => spec) : items).map((item,i) => {
     const slot = t.slots?.[i];
     const id = mode === 'single' ? singleIds[i] : slot?.runId;
@@ -88,7 +103,23 @@ function dockTask(t) {
   });
   const currentSteps = children.filter(c => active(c.status) || c.status === 'review').map(c => c.step);
   const next = children.find(c => c.status === 'pending');
-  return {id:spec.id,title:compact(spec.title),mode,status:t.status,children,total:children.length,
+  const tree = t.tree || makeTree(spec);
+  if (!t.tree) {
+    tree.status = t.report ? (t.status === 'done' ? 'completed' : t.status) : t.status === 'pending' ? 'pending' : 'running';
+    tree.summary = compact(t.summary);
+    tree.durationMs = Math.max(0,(Date.parse(t.endedAt) || Date.now())-(Date.parse(t.startedAt) || Date.now()));
+    if (mode === 'single') {
+      tree.runId = children.at(-1)?.runId || null;
+      tree.model = children.at(-1)?.model || tree.model;
+    } else {
+      for (const [i,n] of tree.children.entries()) {
+        const c = children[i];
+        Object.assign(n,{runId:c.runId,model:c.model,status:c.status === 'review' ? 'running' : c.status,
+          durationMs:c.durationMs ?? 0,summary:c.summary});
+      }
+    }
+  }
+  return {id:spec.id,title:compact(spec.title),mode,status:t.status,tree,children,total:children.length,
     settled:children.length-currentSteps.length-children.filter(c => c.status === 'pending').length,
     currentSteps:currentSteps.length || !next || t.report ? currentSteps : [next.step],summary:compact(t.summary)};
 }
@@ -104,7 +135,23 @@ async function daemon() {
   replay();
   const busy = new Set();
   let closing = false;
-  const event = (action, taskId, patch) => append({ type: patch.report ? 'report' : action === 'wake' ? 'wake' : 'task', action, taskId, patch });
+  const event = (action, taskId, patch) => {
+    const t = tasks.get(taskId);
+    const s = patch.spec || t?.spec;
+    if (s && (!s.mode || s.mode === 'single') && !patch.wake && action !== 'ack') {
+      const n = {...(t?.tree || makeTree(s))};
+      const r = runs.get(patch.runId || t?.runId || s.runId);
+      n.runId = r?.id || null;
+      if (r) n.startedAt = Date.parse(r.startedAt);
+      n.model = r?.model || s.model || null;
+      n.status = patch.report ? (patch.status === 'done' ? 'completed' : patch.status) :
+        (patch.status || t?.status) === 'pending' ? 'pending' : 'running';
+      n.durationMs = r ? Math.max(0,Date.parse(r.endedAt || new Date().toISOString())-Date.parse(r.startedAt)) : 0;
+      n.summary = compact(patch.summary || r?.resultSummary || r?.error);
+      patch.tree = n;
+    }
+    append({type:patch.report ? 'report' : action === 'wake' ? 'wake' : 'task',action,taskId,patch});
+  };
   const history = listNotifications({ limit: Infinity }).filter(n => n.kind === 'supervisor');
   const notices = new Set(history.map(n => n.signature));
   const unread = new Set(history.filter(n => !n.read).map(n => n.signature));
@@ -124,34 +171,61 @@ async function daemon() {
     if (t.wake || !(t.spec.wakeRequested || t.spec.originSessionId)) return;
     let r;
     if (t.runId) { try { r = readRun(t.runId); } catch { /* ledger is evidence */ } }
-    const wake = await deliverWake({ ...t.spec, runId: t.runId, runIds:t.slots?.filter(slot => runs.has(slot.runId)).map(slot => slot.runId), taskId: t.spec.id,
-      status: t.status === 'done' ? 'completed' : t.status === 'failed' || ['failed','timeout','stopped'].includes(t.reason) ? 'failed' : 'blocked',
+    const wake = await deliverWake({ ...t.spec, runId: t.runId, failures:t.failures, runIds:t.attemptIds?.filter(id => runs.has(id)) || t.slots?.filter(slot => runs.has(slot.runId)).map(slot => slot.runId), taskId: t.spec.id,
+      status: t.status === 'done' ? 'completed' : t.status === 'failed' ? 'failed' : 'blocked',
       summary: t.summary || t.reason, file: t.reportFile || (r && fs.existsSync(r.resultFile) ? r.resultFile : ledger), startedAt: t.startedAt || t.endedAt, endedAt: t.endedAt });
     event('wake', t.spec.id, { wake });
   }
   function finish(t, status, reason, result = '') {
-    const reportFile = t.slots && path.join(dir,'task-' + t.spec.id + '.report.txt');
+    const group = t.spec.mode && t.spec.mode !== 'single';
+    const reportFile = (t.tree || t.slots) && path.join(dir,'task-' + t.spec.id + '.report.txt');
     const evidence = reportFile || (t.runId && status === 'done' ? readRun(t.runId).resultFile : ledger);
-    const report = [t.spec.id + ' · ' + status + ' · ' + (t.slots ? t.spec.mode + '\n' + result : compact(result || t.lastEvidence || reason)), 'Evidence ' + evidence,
+    const report = [t.spec.id + ' · ' + status + ' · ' + (group ? t.spec.mode + '\n' + (result || reason) : compact(result || t.lastEvidence || reason)), 'Evidence ' + evidence,
       'Risk ' + (status === 'done' ? 'none observed' : reason) + ' · ' + (status === 'done' ? 'ack' : 'Review evidence before retry, revise or abandon')].join('\n');
-    if (reportFile) atomic(reportFile,report);
-    const summary = t.slots ? compact([t.spec.mode,reason,t.slots.find(slot => slot.status === 'failed')?.summary ||
+
+    const summary = group && t.tree ? compact([t.tree.status,reason,t.tree.summary].join(' | ')) : t.slots ? compact([t.spec.mode,reason,t.slots.find(slot => slot.status === 'failed')?.summary ||
       t.slots.findLast(slot => slot.status === 'completed')?.summary].filter(Boolean).join(' | ')) : compact(result || t.lastEvidence || reason);
-    event(status, t.spec.id, { ...(reportFile ? {reportFile} : {}), status, reason, report, summary, endedAt: new Date().toISOString(), reportCursor: state.cursor + 1, intent: null });
+    const r = runs.get(t.runId || t.spec.runId);
+    const single = !group && {...(t.tree || makeTree(t.spec)),runId:r?.id ?? null,
+      durationMs:r ? Math.max(0,Date.parse(r.endedAt || new Date().toISOString())-Date.parse(r.startedAt)) : 0,
+      status:status === 'done' ? 'completed' : status,summary};
+    const finalReport = single ? report+'\n'+treeReport(single) : report;
+    const failures = [...(t.failures || [])];
+    for (const n of nodes(single || t.tree || makeTree(t.spec))) {
+      if (['failed','blocked'].includes(n.status) && !failures.some(f => f.nodeId === n.nodeId && f.runId === n.runId))
+        failures.push({nodeId:n.nodeId,runId:n.runId,summary:n.summary});
+    }
+    const spent = single && {tokens:0,credits:0};
+    if (spent) for (const id of singleRunIds(t)) {
+      const attempt = runs.get(id);
+      if (!attempt) continue;
+      const bytes = fs.statSync(attempt.promptFile,{throwIfNoEntry:false})?.size ?? Buffer.byteLength(t.spec.prompt);
+      const c = runCost(attempt,bytes,attempt.outputBytes || 0);
+      spent.tokens += c.tokens;
+      spent.credits += c.credits;
+    }
+    if (reportFile) atomic(reportFile,finalReport);
+    event(status, t.spec.id, { ...(reportFile ? {reportFile} : {}), ...(spent ? {spent} : {}),status, reason, report:finalReport, summary, failures, endedAt: new Date().toISOString(), reportCursor: state.cursor + 1, intent: null });
     notify(t);
     return wakeTask(t);
   }
   function reserve(t, type, reason, baseline = t.baseline) {
+    if ((t.dispatchCount ?? (t.retries || 0) + (t.nudges?.length || 0) + Number(!!t.runId)) >= leafLimit)
+      return finish(t,'blocked','leaf run limit (8)');
     const intent = { id: randomUUID(), parent: t.runId, type, reason, previous:t.spent };
     const nudges = type === 'nudge' ? [...(t.nudges || []), reason] : t.nudges || [];
-    event(type, t.spec.id, { intent, baseline, nudges, status: 'dispatching', retries: (t.retries || 0) + Number(type === 'retry') });
+    const failures = [...(t.failures || [])];
+    if (t.runId) failures.push({nodeId:'1',runId:t.runId,summary:compact(reason)});
+    event(type, t.spec.id, { failures,intent, baseline, nudges, dispatchCount:(t.dispatchCount ?? Number(!!t.runId))+1,status: 'dispatching', retries: (t.retries || 0) + Number(type === 'retry') });
   }
   async function dispatch(t) {
     const { spec: s, intent: i } = t;
     if (!runs.has(i.id)) {
       if (i.parent && readRun(i.parent).stale) return finish(t,'blocked','stale');
       const opts = { runId: i.id, runMode: 'async', supervised: true };
-      if (s.budget) opts.beforeStart = (next,promptBytes) => {
+      opts.beforeStart = (next,promptBytes) => {
+        if (t.stopReason) throw Error(t.stopReason);
+        if (!s.budget) return;
         const spent = {tokens:0,credits:0,...i.previous};
         if (i.parent) {
           const prev = readRun(i.parent);
@@ -182,15 +256,21 @@ async function daemon() {
         return { files:{}, stat:'' };
       }
     };
-    if (t.status === 'pending') {
-      if (s.deps?.some(d => ['blocked','failed'].includes(tasks.get(d)?.status))) return finish(t,'blocked','dependency');
-      if (state.paused || s.deps?.some(d => tasks.get(d)?.status !== 'done')) return;
+    if (t.stopReason && (!s.mode || s.mode === 'single')) {
+      const ids = [t.intent?.id,t.runId,s.runId].filter(id => active(runs.get(id)?.status));
+      if (!ids.length) return finish(t,'blocked',t.stopReason);
+      for (const id of ids) stopRun(id);
+      return;
     }
-    if (s.mode && s.mode !== 'single') return inspectGroup(t,{event,finish,paused:() => state.paused,closing:() => closing,git:await gitState()});
+    if (t.status === 'pending' && !t.stopReason) {
+      if (s.deps?.some(d => ['blocked','failed'].includes(tasks.get(d)?.status))) { event('stop',id,{stopReason:'dependency'}); if (!t.tree?.children.length) return finish(t,'blocked','dependency'); }
+      if (!t.stopReason && (state.paused || s.deps?.some(d => tasks.get(d)?.status !== 'done'))) return;
+    }
+    if (s.mode && s.mode !== 'single') return inspectGroup(t,{event,finish,paused:() => state.paused,closing:() => closing,signalTick:() => signal(id),git:t.stopReason ? {files:t.baseline || {}} : await gitState()});
     if (t.status === 'pending') {
       const baseline = (await gitState()).files;
       if (s.runId) event('attach',id,{baseline,runId:s.runId,status:'running',retries:0,nudges:[]});
-      else reserve(t, 'start', 'dependencies ready', baseline);
+      else await reserve(t, 'start', 'dependencies ready', baseline);
     }
     if (t.intent) {
       if (!state.paused) await dispatch(t);
@@ -222,14 +302,14 @@ async function daemon() {
       if (r.status === 'stopped') return finish(t,'blocked','stopped');
       if (!t.nudges.includes(reason)) {
         event(reason,id,{lastEvidence:evidence});
-        reserve(t,'nudge',reason);
+        await reserve(t,'nudge',reason);
         return;
       }
       if (reason === 'stall' || !active(r.status)) return block(reason);
     }
     if (active(r.status)) return;
     if (r.status !== 'completed') {
-      if (['failed','timeout'].includes(r.status) && t.retries < (s.maxRetries ?? 1)) reserve(t,'retry',r.status);
+      if (['failed','timeout'].includes(r.status) && t.retries < (s.maxRetries ?? 1)) await reserve(t,'retry',r.status);
       else await finish(t,'blocked',r.status,r.error);
       return;
     }
@@ -237,11 +317,16 @@ async function daemon() {
     if (s.gate && t.status !== 'review') event('review',id,{status:'review'});
     const pass = await passesGate(s.gate,s.cwd,r.resultFile);
     if (s.gate) event('gate',id,{gatePassed:pass});
+    if (t.stopReason) return finish(t,'blocked',t.stopReason);
     if (pass) await finish(t,'done','completed',result);
-    else if (!t.nudges.includes('gate')) reserve(t,'nudge','gate');
+    else if (!t.nudges.includes('gate')) await reserve(t,'nudge','gate');
     else await finish(t,'blocked','gate');
   }
   const signalled = new Set();
+  function signal(id) {
+    if (busy.has(id)) signalled.add(id);
+    else setImmediate(() => tick(id));
+  }
   function tick(only) {
     for (const [id,t] of tasks) {
       if ((only && only !== id) || closing || busy.has(id)) continue;
@@ -257,6 +342,17 @@ async function daemon() {
       busy.add(id);
       inspect(t).catch(e => {
         const msg = compact(e.message);
+        if (t.tree?.children.length) {
+          const tree = structuredClone(t.tree);
+          cancelTree(t,tree,msg);
+          event('stop',id,{stopReason:msg,tree});
+          if (![...nodes(tree)].some(n => active(runs.get(n.runId)?.status))) {
+            tree.status = 'blocked'; tree.summary = msg;
+            event('tree-error',id,{tree});
+            return finish(t,'blocked',msg,treeReport(tree));
+          }
+          return;
+        }
         if (t.slots) {
           const live = t.slots.filter(slot => active(runs.get(slot.runId)?.status));
           if (!live.length) return finish(t,'blocked',msg,t.slots.map(slot => [slot.runId,slot.status,slot.summary].filter(Boolean).join(' | ')).join('\n'));
@@ -279,15 +375,15 @@ async function daemon() {
     }
   }
   const key = randomUUID(), startedAt = new Date().toISOString();
-  const info = () => ({ online:true, taskModes:modes, paused:state.paused, pid:process.pid, startedAt });
-  const view = t => ({ id:t.spec.id, title:compact(t.spec.title), status:t.status, mode:t.spec.mode || 'single',
-    ...(t.slots ? {children:t.slots.map((slot,i) => ({...(t.spec.steps || t.spec.targets)[i],prompt:undefined,...slot,runId:runs.has(slot.runId) ? slot.runId : null})),spent:t.spent} : {}), unavailable:!!t.unavailable, runId:t.runId, retries:t.retries || 0,
+  const info = () => ({ online:true, taskDepth:2, taskModes:modes, paused:state.paused, pid:process.pid, startedAt });
+  const view = t => ({ id:t.spec.id, title:compact(t.spec.title), status:t.status, mode:t.spec.mode || 'single',tree:t.tree,spent:t.spent,
+    ...(t.tree?.children.length ? {children:dockTask(t).children} : t.slots ? {children:t.slots.map((slot,i) => ({...(t.spec.steps || t.spec.targets)[i],prompt:undefined,...slot,runId:runs.has(slot.runId) ? slot.runId : null})),spent:t.spent} : {}), unavailable:!!t.unavailable, runId:t.runId, retries:t.retries || 0,
     workState:t.report ? 'result_available' : t.intent?.parent ? 'recovering' : t.status === 'pending' && t.spec.deps?.length ? 'waiting_for_children' : 'working' });
   async function handle(method,args) {
     if (closing && (['post','resume','pause'].includes(method) || method === 'runtime' && ['startRun','steerRun','nudgeRun'].includes(args[0]))) throw Error('daemon draining');
     switch (method) {
       case 'terminal': {
-        const t = [...tasks.values()].find(t => !t.report && (t.runId === args || t.intent?.id === args || t.slots?.some(slot => slot.runId === args)));
+        const t = [...tasks.values()].find(t => !t.report && (t.runId === args || t.intent?.id === args || t.attemptIds?.includes(args) || t.slots?.some(slot => slot.runId === args)));
         if (t) {
           if (busy.has(t.spec.id)) signalled.add(t.spec.id);
           else setImmediate(() => tick(t.spec.id));
@@ -310,15 +406,22 @@ async function daemon() {
       case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
       case 'post': {
         if (tasks.has(args?.id)) return view(tasks.get(args.id));
-        validate(args,tasks);
-        event('post',args.id,{spec:args,status:'pending',startedAt:new Date().toISOString()});
-        setImmediate(() => tick(args.id));
+        const leaves = validate(args,tasks);
+        event('post',args.id,{spec:args,tree:makeTree(args),...(leaves > leafLimit ? {stopReason:'leaf run limit (8)'} : {}),status:'pending',startedAt:new Date().toISOString()});
+        if (leaves > leafLimit) {
+          const t = tasks.get(args.id), tree = structuredClone(t.tree);
+          cancelTree(t,tree,t.stopReason); tree.status = 'blocked'; tree.summary = t.stopReason;
+          event('reject',args.id,{tree});
+          busy.add(args.id);
+          try { await finish(t,'blocked',t.stopReason,treeReport(tree)); }
+          finally { busy.delete(args.id); }
+        } else setImmediate(() => tick(args.id));
         return view(tasks.get(args.id));
       }
       case 'progress': {
         if (args && !tasks.has(args)) throw Error('unknown task');
         const selected = args ? [tasks.get(args)] : Array.from(tasks.values()).filter(t => !t.report);
-        return { ...info(), tasks:selected.map(dockTask), progress:selected.flatMap(t => t.slots ? t.slots.filter(slot => slot.progress).map(slot => ({taskId:t.spec.id,...slot.progress})) : t.progress ? [{taskId:t.spec.id,...t.progress}] : []) };
+        return { ...info(), tasks:selected.map(dockTask), progress:selected.flatMap(t => t.tree?.children.length ? [...nodes(t.tree)].filter(n => n.progress).map(n => ({taskId:t.spec.id,nodeId:n.nodeId,...n.progress})) : t.slots ? t.slots.filter(slot => slot.progress).map(slot => ({taskId:t.spec.id,...slot.progress})) : t.progress ? [{taskId:t.spec.id,...t.progress}] : []) };
       }
       case 'report': {
         if (!Number.isSafeInteger(args) || args < 0) throw Error('invalid cursor');
@@ -335,6 +438,17 @@ async function daemon() {
         return { acknowledged };
       }
       case 'pause': case 'resume': event(method,null,{}); return info();
+      case 'stopTask': {
+        const t = tasks.get(args);
+        if (!t) throw Error('unknown task');
+        if (!t.report) {
+          event('stop',args,{stopReason:t.stopReason || 'stopped'});
+          const ids = [...(t.attemptIds || []),...(t.slots || []).map(n => n.runId),t.runId,t.intent?.id,t.spec.runId];
+          for (const id of ids) if (active(runs.get(id)?.status)) stopRun(id);
+          signal(args);
+        }
+        return view(t);
+      }
       case 'stop': {
         const draining = busy.size > 0 || runtime.drainingRuns().length > 0;
         if (!closing) {

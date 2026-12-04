@@ -46,13 +46,50 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     throw Error(id+' did not finish');
   }
   for(const [mode,key,n] of [['chain','steps',6],['parallel','targets',5],['escalate','targets',5]]) {
-    await assert.rejects(sup.postTask({...base,id:'oversize',mode,[key]:Array(n).fill(fixture)}),/requires/);
+    await assert.rejects(sup.postTask({...base,id:'oversize',mode,[key]:Array(n).fill({...fixture,role:'step'})}),/requires/);
   }
+  const group = {...base,mode:'parallel'};
+  const branch = targets => ({mode:'parallel',targets});
+  await assert.rejects(sup.postTask({...group,id:'deep',targets:[branch([branch([fixture])])]}),/depth is 2/);
+  const wide = await sup.postTask({...group,id:'wide',targets:Array.from({length:3},()=>branch(Array(3).fill(fixture)))});
+  assert.equal(wide.status,'blocked');
+  assert.match(wide.tree.summary,/limit/);
+  assert.ok(wide.children.every(n=>n.children.every(c=>c.runId===null && c.status==='skipped')));
+  const nested = await post('aggregate-gate',{mode:'escalate',gate:{regex:'^\\[fixture-cli\\]'},targets:[branch([fixture,fixture]),bad]});
+  assert.equal(nested.status,'done');
+  assert.equal(nested.children[0].gatePassed,true);
+  assert.equal(nested.children[1].status,'skipped');
+  for (const budget of [{maxTokens:10},{maxCredits:3}]) {
+    const t = await post('tree-budget-'+Object.keys(budget)[0],{...group,budget,targets:[branch([fixture,fixture])]});
+    assert.equal(t.status,'blocked'); assert.equal(t.tree.summary,'budget');
+  }
+  const capped = await post('retry-cap',{mode:'chain',steps:[{role:'retry',...bad,maxRetries:10}]});
+  assert.equal(capped.status,'blocked'); assert.match(capped.tree.summary,/limit/);
+  const timer = await post('node-timeout',{...group,targets:[{...branch([{agent:'brief-delay'}]),timeoutMs:150},fixture]});
+  assert.deepEqual(timer.children.map(c=>c.status),['failed','completed']);
+  assert.match(timer.children[0].summary,/timeout/);
+  const retry = await post('retry-group',{mode:'chain',steps:[{role:'try',mode:'parallel',maxRetries:1,targets:[{...bad,maxRetries:0}]}]});
+  assert.equal(retry.status,'failed'); assert.equal(retry.children[0].retries,1);
+  const stopId = 'cancel-tree';
+  await sup.postTask({...base,id:stopId,mode:'chain',steps:[
+    {role:'both',...branch([{agent:'brief-delay'},{agent:'brief-delay'}])},{role:'later',...fixture}]});
+  let running;
+  for(let i=0;i<100;i++) {
+    const first=(await sup.taskProgress(stopId)).tasks[0].children[0];
+    if(first.children.every(c=>c.runId && c.status==='running')) { running=first.children.map(c=>c.runId); break; }
+    await delay(20);
+  }
+  assert.equal(running?.length,2);
+  await tool('agent_stop',{runId:'task:'+stopId});
+  const stopped = await post(stopId,{});
+  assert.equal(stopped.status,'blocked'); assert.equal(stopped.children[1].status,'skipped');
+  for (const id of running) assert.equal((await core.readRun(id)).status,'stopped');
+  console.log('PASS depth>2, nine leaves, aggregate gate, token/credit budgets, eight attempts, node timeout/retry and tree stop');
   const cliFile=path.join(home,'cli-task.json');
-  const cliSpec={...base,id:'cli-mode',targets:[fixture]};
+  const cliSpec={...base,id:'cli-mode',targets:[{mode:'chain',steps:[{role:'emit',...fixture}]}]};
   await writeFile(cliFile,JSON.stringify(cliSpec));
   assert.equal((await runCli('supervisor','post',cliFile,'--mode','parallel')).mode,'parallel');
-  const mcpSpec={...base,id:'mcp-mode',mode:'escalate',targets:[bad,fixture]};
+  const mcpSpec={...base,id:'mcp-mode',mode:'escalate',targets:[bad,branch([fixture])]};
   const rpc=spawnSync(process.execPath,[cli,'mcp'],{cwd:home,windowsHide:true,encoding:'utf8',timeout:15000,
     input:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'supervisor_post',arguments:mcpSpec}})+'\n'});
   assert.equal(rpc.status,0);
@@ -90,6 +127,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   assert.equal(reviewing.settled,0);
   assert.equal((await post(gated.id,gated)).status,'done');
   const rows=(await readFile(path.join(home,'state.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(rows.filter(e=>e.type==='run' && e.patch.taskId==='retry-cap').length,8);
+  assert.equal(rows.filter(e=>e.type==='run' && e.patch.taskId==='retry-group').length,2);
   const report=rows.find(e=>e.taskId==='two-step' && e.type==='report').patch;
   assert.ok(report.report.includes(a.id) && report.report.includes(b.id));
   assert.equal(await readFile(report.reportFile,'utf8'),report.report);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 (2026-12-04)
+
+- Execute nested chain, parallel and escalation tasks with two composite levels, up to eight leaf runs, per-node retries and deadlines, and a shared task budget.
+- Expose the execution tree in progress, dock and reports. Stop a whole task by ID and receive one completion notification with failed-node summaries.
+
 ## 0.5.1 (2026-12-04)
 
 - Resolve provider environment references at the CLI, HTTP and native ACP transport boundaries. Document the Desktop account and official API-key routes.
