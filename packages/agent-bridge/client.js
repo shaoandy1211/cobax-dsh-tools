@@ -18,14 +18,15 @@ window.__ModuleLoader__.load({
     };
     const money = (value) => (value === undefined || value === null ? '?' : String(Math.round(value * 100) / 100));
 
-    function elapsedFrom(start, now) {
-      if (!start) return '';
-      const seconds = Math.max(0, Math.round((now - start) / 1000));
+    function duration(ms) {
+      const seconds = Math.max(0, Math.round(ms / 1000));
       if (seconds < 60) return seconds + 's';
       const minutes = Math.floor(seconds / 60);
       if (minutes < 60) return minutes + 'm' + String(seconds % 60).padStart(2, '0') + 's';
       return Math.floor(minutes / 60) + 'h' + String(minutes % 60).padStart(2, '0') + 'm';
     }
+
+    function elapsedFrom(start, now) { return start ? duration(now-start) : ''; }
 
     function elapsed(run, now) {
       const start = Date.parse(run.startedAt || '');
@@ -83,27 +84,39 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function TaskLine({ task, now }) {
-      const current = [];
-      function collect(n) {
-        if (n.children?.length) n.children.forEach(collect);
-        else if (['queued','running','review'].includes(n.status)) current.push(n.nodeId + ' ' + (n.role || n.agent || '') + ' ' + n.status);
+    const statusIcon = {pending:'○',queued:'◷',running:'●',review:'◐',completed:'✓',failed:'✕',
+      blocked:'⊘',skipped:'–',stopped:'■',timeout:'◷'};
+
+    function TaskLine({ task, now, concurrent }) {
+      const [expanded,setExpanded] = useState(false);
+      const rows = [];
+      function collect(node,depth) {
+        rows.push({node,depth});
+        node.children?.forEach(child => collect(child,depth+1));
       }
-      if (task.tree) collect(task.tree);
-      return h('details', {style:{padding:'2px 0'}},
+      const root = Array.isArray(task.tree) ? task.tree[0] : task.tree;
+      const children = task.mode === 'single' ? task.children : root?.children || task.children;
+      children.forEach(child => collect(child,0));
+      const progress = task.progress || {completed:task.settled,total:task.total};
+      const ms = task.elapsedMs ?? ((Date.parse(task.endedAt) || now) - Date.parse(task.startedAt));
+      const current = rows.filter(({node}) => !node.children?.length && ['queued','running','review'].includes(node.status));
+      return h('details', {'data-task-id':task.id,open:concurrent,style:{padding:'3px 0',borderBottom:border}},
         h('summary', {style:{cursor:'pointer'}},
-          h('span', {style:{border,borderRadius:8,padding:'0 5px'}}, task.mode),
-          ' ', task.title, ' [',task.id,'] · ', task.settled + '/' + task.total, ' · ', task.status,
-          current.length ? ' · ' + current.join(', ') : task.currentSteps.length ? ' · ' + T('step ', '步骤 ') + task.currentSteps.join(', ') : '',
-          ' · ', elapsedFrom(Date.parse(task.admittedAt || task.startedAt),Date.parse(task.endedAt) || now)),
-        task.children.map(render));
-      function render(c) {
-        return h('div', {key:c.nodeId || c.step,style:{paddingLeft:14,overflowWrap:'anywhere'}},
-          [c.step,c.role,c.agent || c.mode,c.children?.length ? null : c.model || T('provider default','默认模型'),c.status,
-            c.durationMs == null ? null : c.durationMs + 'ms',c.runId].filter(Boolean).join(' · '),
-          c.progress || c.summary ? h('div',{style:{color:muted,display:'-webkit-box',WebkitBoxOrient:'vertical',
-            WebkitLineClamp:c.progress ? 1 : 3,overflow:'hidden'}}, c.progress || c.summary) : null,c.children?.map(render));
-      }
+          h('span', {style:{border,borderRadius:8,padding:'0 5px'}},task.mode),
+          ' ',task.title,' [',task.id,'] · ',progress.completed+'/'+progress.total,' · ',task.status,
+          ' · ',h('time',{'data-ms':ms},duration(ms)),
+          !concurrent && current.length ? ' · '+current.map(({node}) => [node.nodeId,node.role || node.agent,node.status].filter(Boolean).join(' ')).join(', ') : ''),
+        (expanded ? rows : rows.slice(0,8)).map(({node:n,depth}) => {
+          const summary = n.summary || n.progress || '';
+          return h('div',{key:n.nodeId || n.step,'data-node-id':n.nodeId || n.step,'data-run-id':n.runId || '',
+            'data-status':n.status,style:{paddingLeft:12+12*depth,display:'flex',alignItems:'baseline',gap:6}},
+            h('span',{style:{color:COLORS[n.status] || muted}},(statusIcon[n.status] || '○')+' '+n.status),
+            h('span',null,[n.nodeId || n.step,n.role,n.agent || n.mode,n.children?.length ? '' : n.model || T('provider default','默认模型')].filter(Boolean).join(' · ')),
+            h('time',{'data-ms':n.durationMs},n.durationMs == null ? '—' : n.durationMs+'ms'),
+            n.runId && h('code',{title:n.runId,style:{color:muted}},n.runId.slice(0,8)),
+            h('span',{title:summary,style:{flex:1,minWidth:0,color:muted,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},summary));
+        }),
+        rows.length > 8 && h('button',{type:'button',onClick:() => setExpanded(!expanded)},expanded ? T('Show less','收起') : '+'+(rows.length-8)+' more'));
     }
 
     function AerialDock(props) {
@@ -154,6 +167,8 @@ window.__ModuleLoader__.load({
       const live = list?.live || [];
       const finished = list?.finished || [];
       const visibleTasks = (list?.tasks || []).filter(t => showDone || !['done','failed','blocked'].includes(t.status));
+      const displayedTasks = new Set(visibleTasks.map(t => t.id));
+      const standalone = run => visibleTasks.length <= 1 || !run.supervised || !displayedTasks.has(run.taskId);
       const runningCount = live.length + (leadRunning ? 1 : 0);
 
       return h('div', { style: { borderTop: border, padding: '4px 10px 5px', fontSize: 11, color: 'inherit' } },
@@ -170,7 +185,7 @@ window.__ModuleLoader__.load({
             },
           }, runningCount ? T('running ', '运行中 ') + runningCount : T('idle', '空闲')),
           h(QuotaChips, { usage }),
-          h('span', { style:{fontSize:10,color:muted} }, 'Supervisor · ' + (error ? 'unknown' : list?.supervisor || '…'),
+          h('span', { style:{fontSize:10,color:muted} }, 'Daemon · ' + (error ? 'unknown' : list?.supervisor || '…'),
             list?.taskCounts && ' · ' + list.taskCounts.running + T(' concurrent tasks',' 个并发任务')),
           error ? h('span', { style: { fontSize: 10, color: '#f59e0b' } }, T('bridge offline', '桥接离线')) : null,
           h('span', {
@@ -186,8 +201,8 @@ window.__ModuleLoader__.load({
               runningCount === 0 && visibleTasks.length === 0 && !(showDone && finished.length > 0)
                 ? h('div', { style: { fontSize: 10.5, color: muted, marginTop: 2 } },
                     T('This task is idle and no delegated agent is running.', '当前任务空闲，没有智能体在运行。'))
-                : h('div', { style: { marginTop: 2, maxHeight: 150, overflowY: 'auto' } },
-                    visibleTasks.map(task => h(TaskLine,{key:task.id,task,now})),
+                : h('div', { style: { marginTop: 2, maxHeight: visibleTasks.length > 1 ? '48vh' : 150, overflowY: 'auto' } },
+                    visibleTasks.map(task => h(TaskLine,{key:task.id,task,now,concurrent:visibleTasks.length > 1})),
                     leadRunning
                       ? h(AgentLine, {
                           color: COLORS.running,
@@ -197,7 +212,7 @@ window.__ModuleLoader__.load({
                           time: elapsedFrom(leadStart.current, now),
                         })
                       : null,
-                    live.map((run) => h(AgentLine, {
+                    live.filter(standalone).map((run) => h(AgentLine, {
                       key: run.id,
                       color: COLORS[run.status] || COLORS.running,
                       agent: (run.model && run.model !== 'null' ? run.model : run.agent),
@@ -207,7 +222,7 @@ window.__ModuleLoader__.load({
                     })),
                     showDone && finished.length > 0
                       ? h('div', { style: { marginTop: 4, borderTop: '1px dashed rgba(127,127,127,0.25)', paddingTop: 3 } },
-                          finished.map((run) => h(AgentLine, {
+                          finished.filter(standalone).map((run) => h(AgentLine, {
                             key: run.id,
                             color: COLORS[run.status] || '#94a3b8',
                             agent: (run.model && run.model !== 'null' ? run.model : run.agent),

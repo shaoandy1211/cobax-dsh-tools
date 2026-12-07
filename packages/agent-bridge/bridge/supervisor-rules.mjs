@@ -50,7 +50,9 @@ export function observe(t, run, log, git) {
   const cost = runCost(run,t.promptBytes ?? Buffer.byteLength(t.spec.prompt),log.bytes);
   const over = exceeds(t.spec.budget,t.spent,cost);
   const repeated = errors.length >= 3 && errors.slice(-3).every(s => s.trim() === errors.at(-1).trim());
-  const silent = Date.now() - (log.mtime || Date.parse(run.startedAt)) >= (t.spec.stallMs ?? 300000);
+  const cutoff = Date.now() - (t.spec.stallMs ?? 300000);
+  const silent = run.status === 'running' && (log.mtime || Date.parse(run.startedAt)) <= cutoff &&
+    (fs.statSync(run.outputFile,{throwIfNoEntry:false})?.mtimeMs || 0) <= cutoff;
   const reason = forbidden ? 'forbidden-action' : over ? 'budget' : repeated ? 'loop'
     : outside.length ? 'drift-scope' : run.status === 'running' && silent ? 'stall' : null;
   const progress = { runId: run.id, kind, detail, at:new Date(log.mtime || Date.parse(run.startedAt)).toISOString(),

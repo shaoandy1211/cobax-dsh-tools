@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runs, logView } from './state.mjs';
-import { startRun, stopRun } from './runtime.mjs';
+import { startRun, stopRun, failStalledRun } from './runtime.mjs';
 import { active, compact, runCost, exceeds, observe } from './supervisor-rules.mjs';
 import { dataDir } from './paths.mjs';
 import { leafLimit } from './task-spec.mjs';
@@ -45,7 +45,9 @@ export function cancelTree(t,n,reason) {
   const key = t.spec.id + '/' + n.nodeId;
   gates.get(key)?.controller.abort();
   gates.delete(key);
-  if (active(runs.get(n.runId)?.status)) { stopRun(n.runId); return; }
+  const run = runs.get(n.runId);
+  if (run?.stale || run?.error === 'stall') { settle(n,'failed',run.error); return; }
+  if (active(run?.status)) { stopRun(n.runId); return; }
   if (!runs.has(n.runId)) n.runId = null;
   if (open(n) && !n.children.some(open)) settle(n,n.status === 'pending' ? 'skipped' : 'blocked',reason);
 }
@@ -186,6 +188,7 @@ export async function inspectGroup(t,{event,finish,paused,git,closing,signalTick
         n.status = r.status === 'queued' ? 'queued' : 'running';
         n.model = r.model || n.model;
         const observed = observe({spec:s,baseline:t.baseline,promptBytes:fs.statSync(r.promptFile).size},r,logView(r),git);
+        if (observed.reason === 'stall') failStalledRun(r.id);
         if (r.stale || observed.reason) halt(r.stale ? 'stale' : observed.reason);
         checkBudget();
         if (t.stopReason) return;

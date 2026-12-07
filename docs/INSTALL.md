@@ -1,17 +1,17 @@
-# 安装与运维 · v0.6.1
+# 安装与运维 · v0.6.2
 
 ## 新电脑安装
 
 准备 DSH Desktop、Node.js 22+，并安装和登录至少一个模型 CLI，或准备一个兼容的 HTTP 服务。退出 Desktop 后执行下面的一条命令，再重新打开 Desktop。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.1/cobax-dsh-agent-bridge-0.6.1.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.2/cobax-dsh-agent-bridge-0.6.2.tgz
 ```
 
 Windows Desktop 0.2.2-rc.5 随附启动器位于安装目录的 `resources/runtime/cli/bin/dsh.cmd`。如果 PATH 中没有 `dsh`，用该启动器的完整路径替代命令名，或者在已打开的 Desktop 用 `plugin_manager` 调用：
 
 ```json
-{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.1/cobax-dsh-agent-bridge-0.6.1.tgz","enabled":true}
+{"action":"install_bundle","target":"https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.2/cobax-dsh-agent-bridge-0.6.2.tgz","enabled":true}
 ```
 
 启用插件，用 `agent_models` 查看目录。选一个可用目标执行 `agent_run(agent="<provider-id>", prompt="只回复 OK", async=false)`，核对状态和结果。

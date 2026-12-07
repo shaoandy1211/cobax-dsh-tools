@@ -32,7 +32,7 @@ async function poll(check) {
 }
 try {
   const info = await sup.ensureSupervisor();
-  assert.deepEqual(info.scheduling,{maxTasks:2,maxProviderRuns:2,queueTimeoutMs:20000,providerLimits:{worker:1}});
+  assert.deepEqual(info.scheduling,{staleScanMs:45000,maxTasks:2,maxProviderRuns:2,queueTimeoutMs:20000,providerLimits:{worker:1}});
   await post('first');
   const active = await poll(s=>s.live.find(r=>r.taskId==='first' && r.workerPid));
   await post('second');

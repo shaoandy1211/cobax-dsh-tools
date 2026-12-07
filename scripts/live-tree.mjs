@@ -50,7 +50,30 @@ jobs['acceptance-first'] = exact;
 function flatten(n) {return [n,...n.children.flatMap(flatten)];}
 try {
   console.log('Evidence',home);
-  if (process.argv.includes('--concurrent')) {
+  if (process.argv.includes('--dock')) {
+    const a = structuredClone(jobs.acceptance);
+    a.steps.push({role:'handoff',agent:'kimi'});
+    const b = {mode:'parallel',targets:[{agent:'kimi'},{agent:'codex'}]};
+    await Promise.all([['A',a],['B',b]].map(([id,spec]) =>
+      sup.postTask({...base,...spec,id,title:id==='A'?'Implementation and review':'Independent checks'})));
+    let best = -1, final;
+    for (let i=0;i<1000;i++) {
+      const state = await sup.call('state');
+      if (state.taskCounts.running===2 && state.tasks.every(t => flatten(t.tree[0]).some(n => n.runId))) {
+        const score = state.tasks.reduce((sum,t) => sum+t.progress.completed*10+flatten(t.tree[0]).filter(n=>n.runId).length,0);
+        if (score>best) {
+          fs.writeFileSync(path.join(home,'dock-live.json'),JSON.stringify(state));
+          best = score;
+        }
+      }
+      if (state.tasks.every(t=>t.endedAt)) { final=state; break; }
+      await delay(250);
+    }
+    assert.ok(best>=0,'two concurrent task trees');
+    assert.deepEqual(final?.tasks.map(t=>t.status),['done','done'],final?.tasks.map(t=>t.summary).join(' | '));
+    fs.writeFileSync(path.join(home,'dock-done.json'),JSON.stringify(final));
+    console.log('PASS two concurrent trees',final.tasks.map(t=>[t.id,t.mode,t.progress,t.elapsedMs]));
+  } else if (process.argv.includes('--concurrent')) {
     await liveConcurrency({sup,readRun,received,base,acceptance:jobs.acceptance,home});
   } else await regression();
 } finally {
@@ -66,7 +89,8 @@ async function regression() {
       if (['failed','done','blocked'].includes(row.status)) break;
       await delay(500);
     }
-    assert.deepEqual((await sup.call('state')).tasks.find(t=>t.id===id),row);
+    const stateTask = (await sup.call('state')).tasks.find(t=>t.id===id);
+    assert.deepEqual(stateTask,{...row,tree:[row.tree],progress:{completed:row.settled,total:row.total}});
     const evidence = flatten(row.tree).map(({nodeId,mode,role,agent,model,status,runId,durationMs,summary}) =>
       ({nodeId,mode,role,agent,model,status,runId,durationMs,summary}));
     fs.writeFileSync(path.join(home,id+'.json'),JSON.stringify(evidence));

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 (2026-12-07)
+
+- Recover vanished workers during daemon ticks, release their slots and persist a single terminal event.
+- Show concurrent task trees, elapsed time and per-node evidence in the Aerial dock.
+
 ## 0.6.1 (2026-12-04)
 
 - Limit concurrent supervisor tasks and provider runs independently. Persist FIFO waits, deadlines and task-specific reports across daemon restarts.

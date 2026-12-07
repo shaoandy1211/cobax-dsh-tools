@@ -18,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.6.1';
+const version = '0.6.2';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -362,7 +362,8 @@ function scheduleRun(record, provider) {
   const limit = scheduling.providerLimits[agent] ?? scheduling.maxProviderRuns;
   const abort = new AbortController();
   const {promise:done,resolve,reject} = Promise.withResolvers();
-  running.set(id,{abort,done});
+  const detached = Promise.withResolvers();
+  running.set(id,{abort,done,detach:detached.resolve});
   let timer;
   function dequeue() {
     pool.waiting.delete(id);
@@ -370,7 +371,7 @@ function scheduleRun(record, provider) {
     abort.signal.removeEventListener('abort',cancel);
   }
   function settle(work, acquired) {
-    work.finally(() => {
+    Promise.race([work,detached.promise]).finally(() => {
       running.delete(id);
       if (acquired) releaseSlot(agent);
     }).then(resolve,reject);
@@ -508,6 +509,7 @@ export async function waitRun(id, { timeoutMs = 300000 } = {}) {
     })]);
   } finally { clearTimeout(timer); }
 }
+export function failStalledRun(id) { running.get(id)?.abort.abort('stall'); }
 export function stopRun(id) {
   const record = readRun(id), live = running.get(id);
   if (!live || record.endedAt) return { ...record, stopped:false, reason:'not running' };
@@ -547,6 +549,7 @@ export function ackNotifications(id) {
 }
 
 export async function finishRun(id, patch, result = '') {
+  if (readRun(id).endedAt) return readRun(id);
   const at = new Date().toISOString();
   const { agent, title, supervised } = readRun(id);
   const resultChars = result.length;
@@ -564,34 +567,76 @@ async function wakeRun(r, result) {
 export const drainingRuns = () => [...running.values()].map(live => live.done);
 
 export const recoveringWakes = new Set();
+function trackRecovery(id, work) {
+  recoveringWakes.add(id);
+  work.catch(e => console.error('[agent-bridge] recovery:',e.code || e.name))
+    .finally(() => recoveringWakes.delete(id));
+}
+
+const gone = {status:'failed', stale:true, orphanPidAlive:false, error:'stale: child process gone'};
+
+export function sweepStaleRuns(startup = false) {
+  for (const r of runs.values()) {
+    if (r.status !== 'running' && !(startup && r.status === 'queued' && !r.queueDeadline)) continue;
+    const live = running.get(r.id);
+    const pid = r.workerPid || r.pid;
+    if (live && !pid) continue; // HTTP and pre-spawn setup have no worker PID.
+    const child = live?.child;
+    const alive = !(child && (child.exitCode !== null || child.signalCode !== null)) && isProcessAlive(pid);
+    if (alive && live) {
+      // Supervisor owns its nudge policy. Shared ACP turns may also wait for a sibling.
+      if (r.supervised || !child || live.abort.signal.aborted) continue;
+      const disconnected = child.stdout.destroyed && child.stderr.destroyed;
+      if (r.sessionKey && !disconnected) continue;
+      if (disconnected) live.disconnectedAt ??= Date.now();
+      const cutoff = Date.now() - (disconnected ? 300000 : 900000);
+      const last = Math.max(live.disconnectedAt || 0,Date.parse(r.lastOutputAt || r.startedAt));
+      if (last <= cutoff && (fs.statSync(r.outputFile,{throwIfNoEntry:false})?.mtimeMs || 0) <= cutoff) {
+        if (r.sessionKey) child.kill('SIGKILL'); // All turns on this disconnected transport lose the session.
+        live.abort.abort(disconnected ? 'disconnected' : 'stall');
+      }
+      continue;
+    }
+    let patch = alive ? {...gone,orphanPidAlive:true,error:'daemon restarted; live PID has no recoverable pipe'} : gone;
+    if (!alive && live?.abort.signal.aborted) {
+      const reason = live.abort.signal.reason;
+      patch = reason === 'disconnected' ? {...gone,error:'stale: output pipes disconnected'}
+        : reason === 'stall' ? {status:'failed',error:'stall'} : {status:'stopped',error:'stopped by caller'};
+    }
+    const recovery = finishRun(r.id,patch);
+    trackRecovery(r.id,recovery);
+    live?.detach(recovery);
+    if (!alive && child) {
+      // A descendant can keep inherited handles open after the recorded worker exits.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
+  }
+}
+
 export function recoverRuns() {
+  sweepStaleRuns(true);
   const queued = [];
   for (const r of runs.values()) {
     let recovery;
     if (r.status === 'queued' && r.queueDeadline) {
       queued.push(r);
-    } else if (r.status === 'running' || r.status === 'queued') {
-      const alive = isProcessAlive(r.pid);
-      recovery = finishRun(r.id, { status:'failed', stale:true, orphanPidAlive:alive,
-        error:alive ? 'daemon restarted; live PID has no recoverable pipe' : 'daemon restarted; no live child confirmed' });
-    } else if (r.wakeRequested && !r.supervised && !r.wake) {
+    } else if (!recoveringWakes.has(r.id) && r.wakeRequested && !r.supervised && !r.wake) {
       recovery = wakeRun(r, fs.existsSync(r.resultFile) ? fs.readFileSync(r.resultFile,'utf8') : '');
     }
-    if (recovery) {
-      recoveringWakes.add(r.id);
-      recovery.catch(e => console.error('[agent-bridge] recovery:',e.code || e.name)).finally(() => recoveringWakes.delete(r.id));
-    }
+    if (recovery) trackRecovery(r.id,recovery);
   }
   // Keep unowned CLI processes within the provider cap until their PID exits.
   const orphans = new Map();
   for (const r of runs.values()) {
-    if (!r.stale || !r.orphanPidAlive || !isProcessAlive(r.pid)) continue;
+    if (!r.stale || !r.orphanPidAlive) continue;
+    if (!isProcessAlive(r.workerPid || r.pid)) { writeRun(r.id,{orphanPidAlive:false}); continue; }
     poolFor(r.agent).used++;
     orphans.set(r.id,r);
   }
   if (orphans.size) {
     const timer = setInterval(() => {
-      for (const [id,r] of orphans) if (!isProcessAlive(r.pid)) {
+      for (const [id,r] of orphans) if (!isProcessAlive(r.workerPid || r.pid)) {
         orphans.delete(id);
         writeRun(id,{orphanPidAlive:false});
         releaseSlot(r.agent);
@@ -618,7 +663,7 @@ function runProcess(command, args, { cwd, input, timeoutMs = 600000, env = {}, o
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
-    onSpawn?.(child.pid);
+    onSpawn?.(child);
     let stderr = '';
     let timedOut = false;
     const kill = () => {
@@ -636,7 +681,7 @@ function runProcess(command, args, { cwd, input, timeoutMs = 600000, env = {}, o
     child.stdout.setEncoding('utf8').on('data', text => { stdout += text; onData?.('stdout', text); });
     child.stderr.setEncoding('utf8').on('data', text => { stderr += text; onData?.('stderr', text); });
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: stderr + e.message, timedOut }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, timedOut }); });
     child.stdin.on('error', () => {});
     if (input !== undefined) { child.stdin.write(input); }
     child.stdin.end();
@@ -647,7 +692,7 @@ function runProcess(command, args, { cwd, input, timeoutMs = 600000, env = {}, o
 export function isProcessAlive(pid) {
   const value = Number(pid);
   if (!Number.isFinite(value) || value <= 0) return false;
-  try { process.kill(value, 0); return true } catch { return false }
+  try { process.kill(value, 0); return true } catch (e) { return e.code === 'EPERM' }
 }
 
 function buildInvocation(spec) {
@@ -696,6 +741,10 @@ function cleanOutput(text) {
 async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
   writeRun(record.id, { status: 'running', startedAt:new Date().toISOString(), queueWaitMs, workerPid: null });
   const stopRequested = () => abort.signal.aborted;
+  const onSpawn = child => {
+    running.get(record.id).child = child;
+    writeRun(record.id,{pid:child.pid ?? null,workerPid:child.pid ?? null});
+  };
   if (record.sessionKey) abort.signal.addEventListener('abort', () => {
     cancelSession(record.sessionKey, record.id).catch(() => {});
   }, { once:true });
@@ -703,7 +752,7 @@ async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
   const protection = protectOutput(provider,persistOutput);
   const streamText = protection.feed;
   function persistOutput(text) {
-    if (streamError) return;
+    if (streamError || readRun(record.id).endedAt) return;
     try {
       fs.appendFileSync(record.outputFile, text);
       outputBytes += Buffer.byteLength(text);
@@ -721,7 +770,7 @@ async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
     if (stopRequested()) {
       patch = { status: 'stopped', error: 'stopped by caller' };
     } else if (record.sessionKey) {
-      const session = await ensureSession(record);
+      const session = await ensureSession(record,onSpawn);
       if (session.key !== record.sessionKey) throw new Error('sessionKey mismatch');
       writeRun(record.id, { sessionId: session.sessionId, pid:session.pid, workerPid:session.pid });
       if (stopRequested()) patch = { status: 'stopped', error: 'stopped by caller' };
@@ -737,7 +786,7 @@ async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
       }
     } else if (provider.type === 'dsh-native') {
       ({ result, patch } = await runNative(provider, record, { timeoutMs, signal:abort.signal, streamText,
-        onSpawn:pid => writeRun(record.id,{pid,workerPid:pid}) }));
+        onSpawn }));
     } else if (provider.type === 'generic-http') {
       ({ result, patch } = await chatCompletion(provider, record, { signal:abort.signal, timeoutMs, streamText }));
     } else {
@@ -746,7 +795,7 @@ async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
       const invocation = generic ? cliInvocation(provider, record) : buildInvocation(record);
       const res = await runProcess(invocation.command, invocation.args, {
         cwd: record.cwd, input: invocation.input, env:{...invocation.env,DSH_BRIDGE_PARENT_RUN:record.id}, timeoutMs, signal: abort.signal,
-        onSpawn: pid => writeRun(record.id, { pid:pid ?? null, workerPid:pid ?? null }),
+        onSpawn,
         onData: (channel, text) => {
           if (generic && channel === 'stderr') return;
           if (parser) parser.feed(text);
@@ -762,11 +811,15 @@ async function executeRun(record, { timeoutMs, abort, provider, queueWaitMs }) {
       const status = res.timedOut ? 'timeout' : abort.signal.aborted ? 'stopped' : res.code !== 0 || parsed?.error ? 'failed' : 'completed';
       patch = { status, exitCode: res.code, timedOut: res.timedOut, usage,
         error: status === 'completed' ? null : generic ? parsed?.error || (res.code ? 'CLI exit ' + res.code : status) : cleanOutput(res.stderr).slice(0, 2000) || status };
+      if ((res.signal || process.platform === 'win32' && res.code === 0xffffffff) && !stopRequested() && !res.timedOut) patch = {...gone};
     }
   } catch (e) {
     const timedOut = e.code === 'ETIMEDOUT';
     patch = { status: timedOut ? 'timeout' : 'failed', timedOut, error: e.message };
   }
+  if (readRun(record.id).endedAt) return readRun(record.id);
+  if (abort.signal.reason === 'stall') patch = {status:'failed',error:'stall'};
+  if (abort.signal.reason === 'disconnected') patch = {...gone,error:'stale: output pipes disconnected'};
   protection.flush();
   result = protection.mask(result);
   if (patch.error) {
@@ -966,7 +1019,7 @@ export function tailRun(args) {
       + (record.outputBytes !== undefined ? ` · ${record.outputBytes} bytes streamed` : '')
       + (record.lastOutputAt ? ` · last output ${record.lastOutputAt}` : ''),
     `title: ${record.title ?? '-'} · cwd: ${record.cwd ?? '-'} · pid: ${record.pid ?? '-'}${pidAlive === true ? ' (alive)' : pidAlive === false ? ' (not alive)' : ''}`,
-    stale ? 'STALE: run status is running but its worker pid is gone — stop it and re-dispatch (agent_stop / agent_steer will not revive it).' : '',
+    stale ? 'STALE: run status is running but its worker pid is gone — awaiting the daemon stale sweep.' : '',
     result ? `result (${result.length} chars):\n${result.length > 4000 ? result.slice(0, 4000) + '\n…[truncated]' : result}` : '',
     `--- output tail (${maxLines} lines) ---`,
     tail,

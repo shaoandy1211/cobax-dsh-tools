@@ -88,10 +88,11 @@ export async function terminate(s) {
   await s.exited;
 }
 
-async function ensure(key) {
+async function ensure(key,onSpawn) {
   let s = pool.get(key);
-  if (s?.closing) { await s.closing; return ensure(key); }
+  if (s?.closing) { await s.closing; return ensure(key,onSpawn); }
   if (!s || s.dead) { s = launch(key); pool.set(key, s); }
+  onSpawn?.(s.child);
   await s.ready;
   s.lastActivity = Date.now();
   return info(s);
@@ -170,7 +171,7 @@ function close(s) {
 }
 
 export const listSessions = () => [...pool.values()].map(info);
-export const ensureSession = spec => ensure(sessionKey(spec));
+export const ensureSession = (spec,onSpawn) => ensure(sessionKey(spec),onSpawn);
 export const cancelSession = (key, id) => cancel(pool.get(key), id);
 export const closeSession = key => close(pool.get(key));
 export const shutdownAll = () => Promise.all([...pool.values()].map(close));

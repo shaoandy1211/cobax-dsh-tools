@@ -70,7 +70,8 @@ function singleRunIds(t) {
 // Project only display fields. Never read result files during a dock poll.
 function dockTask(t) {
   const spec = t.spec, mode = spec.mode || 'single';
-  const timing = {admittedAt:t.admittedAt ?? null,startedAt:t.startedAt,endedAt:t.endedAt,spent:t.spent,budget:spec.budget};
+  const elapsedMs = Math.max(0,(Date.parse(t.endedAt) || Date.now())-(Date.parse(t.startedAt) || Date.now()));
+  const timing = {elapsedMs,admittedAt:t.admittedAt ?? null,startedAt:t.startedAt,endedAt:t.endedAt,spent:t.spent,budget:spec.budget};
   if (t.tree && mode !== 'single') {
     function project(n,i) {
       const run = runs.get(n.runId);
@@ -154,6 +155,7 @@ async function daemon() {
         ['pending','queued'].includes(status) ? status : 'running';
       n.durationMs = r ? Math.max(0,Date.parse(r.endedAt || new Date().toISOString())-Date.parse(r.startedAt)) : 0;
       n.summary = compact(patch.summary || r?.resultSummary || r?.error);
+      if (patch.report && (r?.stale || r?.error === 'stall')) n.status = 'failed';
       patch.tree = n;
     }
     append({type:patch.report ? 'report' : action === 'wake' ? 'wake' : 'task',action,taskId,patch});
@@ -194,7 +196,7 @@ async function daemon() {
     const r = runs.get(t.runId || t.spec.runId);
     const single = !group && {...(t.tree || makeTree(t.spec)),runId:r?.id ?? null,
       durationMs:r ? Math.max(0,Date.parse(r.endedAt || new Date().toISOString())-Date.parse(r.startedAt)) : 0,
-      status:status === 'done' ? 'completed' : status,summary};
+      status:r?.stale || r?.error === 'stall' ? 'failed' : status === 'done' ? 'completed' : status,summary};
     const queue = (group ? t.attemptIds || [] : singleRunIds(t)).map(id => runs.get(id)).filter(r => r?.providerQueued)
       .map(r => [r.id,r.agent,'queued',r.queuedAt,(r.queueWaitMs ?? 0)+'ms',r.status].join(' | '));
     const finalReport = [report,...(single ? [treeReport(single)] : []),...queue].join('\n');
@@ -303,7 +305,8 @@ async function daemon() {
     function block(why) {
       if (!active(r.status)) return finish(t,'blocked',why);
       event('stop',id,{stopReason:why});
-      stopRun(r.id);
+      if (why === 'stall') runtime.failStalledRun(r.id);
+      else stopRun(r.id);
     }
     if (reason) {
       if (['forbidden-action','budget','loop'].includes(reason)) return block(reason);
@@ -431,7 +434,10 @@ async function daemon() {
       case 'state': {
         const cutoff = Date.now() - (args ?? 24)*3600000;
         const visible = Array.from(tasks.values()).filter(t => !t.report || Date.parse(t.endedAt) >= cutoff);
-        return { ...runtime.dockState(args ?? 24), taskCounts:taskCounts(),tasks:visible.map(dockTask), supervisor:state.paused ? 'paused' : 'online' };
+        return { ...runtime.dockState(args ?? 24), taskCounts:taskCounts(),tasks:visible.map(t => {
+          const row = dockTask(t);
+          return {...row,progress:{completed:row.settled,total:row.total},tree:[row.tree]};
+        }), supervisor:state.paused ? 'paused' : 'online' };
       }
       case 'ping': return info();
       case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
@@ -523,6 +529,8 @@ async function daemon() {
   runtime.recoverRuns();
   atomic(endpoint,JSON.stringify({port:server.address().port,pid:process.pid,startedAt,key}));
   tick();
+  // A dedicated maintenance tick keeps scan cadence independent of task RPCs and admission.
+  setInterval(() => runtime.sweepStaleRuns(),config.staleScanMs);
   setInterval(() => { expireSessions(); tick(); }, 1500);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === self) daemon().catch(e => {

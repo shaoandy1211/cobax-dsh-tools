@@ -27,7 +27,7 @@ export async function runNative(provider, record, { timeoutMs, signal, streamTex
   const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
   signal.addEventListener('abort',stop,{once:true});
   try {
-    onSpawn(child.pid ?? null);
+    onSpawn(child);
     await request(session,'initialize',{protocolVersion:1,clientCapabilities:{}},timeoutMs);
     const opened = await request(session,'session/new',{cwd:record.cwd,mcpServers:[]},timeoutMs);
     id = opened?.sessionId;

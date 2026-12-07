@@ -18,6 +18,7 @@ export function schedulingConfig() {
     throw Error('invalid scheduling configuration');
   const setting = (key,env,fallback) => positive(process.env[env] === undefined ? config[key] ?? fallback : Number(process.env[env]),key);
   return {
+    staleScanMs:setting('staleScanMs','DSH_AGENT_BRIDGE_STALE_SCAN_MS',45000),
     maxTasks:setting('maxTasks','DSH_AGENT_BRIDGE_MAX_TASKS',4),
     maxProviderRuns:setting('maxProviderRuns','DSH_AGENT_BRIDGE_MAX_PROVIDER_RUNS',2),
     queueTimeoutMs:setting('queueTimeoutMs','DSH_AGENT_BRIDGE_QUEUE_TIMEOUT_MS',300000),

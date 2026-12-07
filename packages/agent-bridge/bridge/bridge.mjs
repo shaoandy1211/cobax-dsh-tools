@@ -140,4 +140,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.6.1';
+export const version = '0.6.2';
