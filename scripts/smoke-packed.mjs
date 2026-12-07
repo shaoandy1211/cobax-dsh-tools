@@ -85,7 +85,7 @@ try {
   assert.deepEqual(recentStats(history.reverse()), {
     count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
   });
-  assert.equal(core.version, '0.7.1');
+  assert.equal(core.version, '0.8.0');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.

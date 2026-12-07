@@ -2,7 +2,7 @@
 
 把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 Leader 通过 `agent_models` 查看能力、可用性和统计，显式指定派单目标。
 
-[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)
+[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.8.0/docs/INSTALL.md)
 
 ## 跨会话控制与 Agent Teams 只读同步
 
@@ -12,20 +12,20 @@
 
 在 `supervisor_post` 或 `agent_run` 设置 `wakeTarget`。默认 `"origin"`，`"active"` 根据 Host 已挂载 Lead 的最近用户消息时间选择目标（无消息时取创建时间），`"all"` 投递至所有已挂载 Lead，也可传会话 ID 数组。共享桥目录的在线 Host 分别登记端点，跨 Host 合并活跃会话。指定 ID 支持 Host 冷恢复。收件人按完成时状态确定，广播按收件人去重、限速，每个任务发送一条汇总。投递失败可从 `agent_inbox` 查看。
 
-Host 探测可选的 `agentTeams` 服务。对已挂载根 Agent 调用 `listTasks`，随后消费 `team/task` 和 `team/mode`。全局状态和 Aerial 按来源展示，Team 条目用 `(sessionId,id)` 标识，保留负责人、阻塞依赖与 revision。删除项从视图移除，历史镜像在 daemon 重启后恢复。团队任务的修改仍由 DSH 团队板处理。
+Host 探测可选的 `agentTeams` 服务。对已挂载根 Agent 调用 `listTasks`，随后消费 `team/task` 和 `team/mode`。全局状态保留来源字段，看板按任务状态展示，Team 条目用 `(sessionId,id)` 标识，保留负责人、阻塞依赖与 revision。删除项从视图移除，历史镜像在 daemon 重启后恢复。团队任务的修改仍由 DSH 团队板处理。
 
 ## 一键安装
 
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.1/cobax-dsh-agent-bridge-0.7.1.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.8.0/cobax-dsh-agent-bridge-0.8.0.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.7.1`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.8.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.1/cobax-dsh-agent-bridge-0.7.1.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.8.0/cobax-dsh-agent-bridge-0.8.0.tgz
 ```
 
 ## 第一次派单
@@ -89,7 +89,9 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 
 `supervisor_status` 的 `children` 列出目标、runId、耗时（毫秒）、终态、简短摘要及适用的 gate 结果，`spent` 为累计预算用量。每个已启动 run 均可用 `agent_wait` 或 CLI `status <runId>` 查证。跳过或未获准启动的目标没有 runId。终态事件立即通知 Supervisor，由任务向发单的 Lead 发出一次汇总唤醒；完整逐项报告见 `supervisor_report` 和数据目录的 `supervisor/task-<id>.report.txt`。
 
-展开 Aerial 的任务行可以查看模式、已收口步数与当前步骤，以及子 run 的角色、agent、model、状态、耗时和简短摘要。点击“完成”可查看近期已结束的任务。
+点击输入框下方 Aerial 的「任务看板 ▸」打开全宽看板。五列按排队、运行中、待审查、已完成、失败排列，阻塞并入失败。每个 supervisor 任务或独立 run 占一张卡，来源会话显示在角标，Team 卡标记只读。「只看需我处理」显示待审查和失败列的任务。运行中任务默认展开前四个子步骤，每列每页最多 50 张卡。
+
+按 Esc、点击遮罩或右上角 × 关闭看板。看板实时跟随 DSH 的浅色、深色或系统外观，同一窗口内记住筛选和步骤展开状态。打开时每 2.5 秒刷新，关闭后停止轮询。单行 dock 保留最近一次的任务计数，窗口重新获得焦点或当前 Lead 开始、结束运行时刷新。成本单位为桥记录的 credits（cr），缺失值显示「—」。日志入口显示摘要及可供 agent_tail 查询的 run ID。审查进入来源会话，重试提示在来源会话或 CLI 中重新派发。
 
 ### 嵌套任务
 
@@ -122,7 +124,7 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 
 `args` 是原样传递的启动参数。适配器追加 `--profile <profile>`，默认 `acp`；所选 profile 需提供 ACP stdio。可选 `model` 设置默认模型，派单时的 `model` 优先。适配器依次执行 `initialize`、`session/new` 和 `session/prompt`，需要时通过 ACP 切换模型。文本分片写入输出日志，`end_turn` 表示成功，usage 保存服务实际返回的值。每个 run 结束后回收进程；需要交互授权的工具请求返回取消。
 
-在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
+在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.8.0/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
 
 ## 多任务调度
 
@@ -162,7 +164,7 @@ DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
 
 daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
 
-升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)。
+升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.8.0/docs/INSTALL.md)。
 
 daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 
@@ -170,10 +172,10 @@ daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在�
 
 In DSH Plugin Manager, choose **Add**, paste the release tarball URL above and install. Sign in to a supported local CLI, then ask DSH to delegate a self-contained task with `agent_run` and collect its output with `agent_wait`. For monitored work, use `supervisor_post` and read `supervisor_report`. Finish active jobs and stop the Supervisor before removing or upgrading the bundle.
 
-## 周期清理与多任务 dock
+## 周期清理与任务看板
 
 daemon 在启动恢复和运行期间共用 stale 检查。扫描间隔默认 45000 ms，可在 `config.json` 设置 `staleScanMs`，或用 `DSH_AGENT_BRIDGE_STALE_SCAN_MS` 覆盖。在下一个到期的 daemon tick 上，失去 worker 的 running 记录写入 failed、stale 和终态时间。任务树记录失败叶子，向原会话发送原有粒度的 wake。HTTP run、尚未取得 PID 的启动过程和队列继续由原有超时管理。重启时失去管道但仍存活的旧 PID 保留其 provider 槽位，直至退出。
 
 扫描周期独立于 `stallMs`。监督任务沿用停滞期限（默认 5 分钟）及支持的纠偏策略，检查最近输出和日志修改时间。独立 CLI 同时核对 PID、输出时间和日志 mtime。保持连接时连续静默 15 分钟按 stall 失败，两条输出管道均已关闭且持续静默 5 分钟按 stale 失败。复用的 ACP 会话允许等待同一会话的前序轮次。普通 CLI 已回报的非零退出码仍按执行错误处理。
 
-`/state` 的每个任务包含 `elapsedMs`、`progress.completed/total` 及以根节点为首项的 `tree` 数组。进度统计已收口的直接步骤，包含失败或跳过。节点的 `children` 保留嵌套关系，待启动节点的 `runId` 为 null。`/progress` 保留原有的单根树对象。Aerial 每 2.5 秒刷新，多任务默认各显示前 8 行节点，点击 `+N more` 可展开，悬停短 run ID 可查看完整 ID。
+`/state` 的每个任务包含 `elapsedMs`、`progress.completed/total` 及以根节点为首项的 `tree` 数组。进度统计已收口的直接步骤，包含失败或跳过。节点的 `children` 保留嵌套关系，待启动节点的 `runId` 为 null。`/progress` 保留原有的单根树对象。看板保留已收口的子步骤，可按任务展开。

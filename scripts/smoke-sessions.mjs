@@ -1,39 +1,21 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {createRequire} from 'node:module';
+import {withBoard} from './board-edge.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 
 async function checkDock(state,pkg) {
-  const require = createRequire(import.meta.url);
-  const {chromium} = require('playwright');
-  const browser = await chromium.launch({channel:'msedge',headless:true});
-  try {
-    const page = await browser.newPage({locale:'en-US'});
-    await page.route('http://127.0.0.1:39520/**',route => route.fulfill({contentType:'application/json',
-      headers:{'access-control-allow-origin':'*'},body:JSON.stringify(route.request().url().endsWith('/state') ? state : {providers:[]})}));
-    await page.setContent('<main id="dock"></main>');
-    for (const name of ['react','react-dom']) await page.addScriptTag({
-      path:path.join(path.dirname(require.resolve(name+'/package.json')),'umd',name+'.production.min.js')});
-    await page.evaluate(() => {
-      window.__ModuleLoader__ = {load({factory}) {
-        factory(() => window.React).apply({slots:{inject:(_,fn) => fn(),register:(_,Dock) =>
-          ReactDOM.createRoot(document.querySelector('main')).render(React.createElement(Dock))}});
-      }};
-    });
-    await page.addScriptTag({path:path.join(pkg,'client.js')});
-    await page.getByText('Aerial ▸',{exact:true}).click();
-    await page.getByText('Agent Teams · read-only',{exact:true}).waitFor();
+  await withBoard(pkg,() => state,async ({dialog}) => {
     for (const [id,session] of [['from-a','A'],['from-b','B']]) {
-      const tree=page.locator('[data-task-id="'+id+'"]');
-      assert.ok((await tree.locator('summary').innerText()).includes(' · '+session+' · '));
-      assert.ok(await tree.getAttribute('open') !== null);
-      assert.ok((await page.locator('[data-team-session="'+session+'"]').innerText()).includes('task-1'));
+      const card = dialog.locator('[data-task-id="'+id+'"]');
+      assert.match(await card.innerText(),new RegExp('会话 '+session));
+      const mirrored = dialog.locator('[data-team-session="'+session+'"][data-task-id="task-1"]');
+      assert.match(await mirrored.innerText(),/TEAM 只读/);
     }
-    console.log('PASS Edge Dock: two expanded bridge trees and two independent Team rows');
-  } finally {await browser.close();}
+    console.log('PASS Edge board: two bridge tasks and independent same-ID Team cards');
+  });
 }
 
 const pkg = path.resolve(process.argv[2], 'node_modules/@cobax/dsh-agent-bridge');
