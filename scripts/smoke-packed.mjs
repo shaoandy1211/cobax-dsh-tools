@@ -85,7 +85,7 @@ try {
   assert.deepEqual(recentStats(history.reverse()), {
     count:20, successRate:1, averageDurationMs:100, averageCostCredits:1, costSamples:20,
   });
-  assert.equal(core.version, '0.6.2');
+  assert.equal(core.version, '0.7.0');
   assert.equal(record.wake, undefined, 'standalone run must not wake a Lead');
   // No wake endpoint in this profile. Exercise the registered Lead dispatch
   // and its durable fallback, including the two retry attempts.
@@ -188,6 +188,9 @@ try {
   const stale = await exec(process.execPath,[fileURLToPath(new URL('./smoke-stale.mjs',import.meta.url)),pkg],
     {windowsHide:true,timeout:60000});
   console.log(stale.stdout.trim());
+  const sessionTest = await exec(process.execPath,[fileURLToPath(new URL('./smoke-sessions.mjs',import.meta.url)),path.resolve(process.argv[2] || '.')],
+    {windowsHide:true,timeout:60000});
+  console.log(sessionTest.stdout.trim());
   console.log('PASS packed: direct parent',info.pid,'revived',revived.pid,'run',runId,'stale',interrupted.runId);
 
 } finally {

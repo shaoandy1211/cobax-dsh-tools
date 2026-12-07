@@ -9,8 +9,9 @@
  * The standalone `dsh-agent-bridge` module owns channel discovery, model
  * catalogs, run records, the run tree and quota reads.
  */
+import { startTeamSync } from './bridge/team-host.mjs'
 import { startWakeHost } from './bridge/wake-host.mjs'
-import { leadOrigin } from './bridge/wake.mjs'
+import { leadOrigin, wakeTargetSchema } from './bridge/wake.mjs'
 import http from 'node:http'
 import { postSchema } from './bridge/task-spec.mjs'
 import { POLICY } from './bridge/delegation-policy.mjs'
@@ -101,23 +102,33 @@ export function apply(ctx, config) {
 
   let supervisorPromise
   const loadSupervisor = () => supervisorPromise ??= import(pathToFileURL(path.join(path.dirname(bridgePath), 'supervisor.mjs')).href + '?plugin=' + Date.now())
+  ctx.inject?.(['agentTeams','agents'],teamCtx => {
+    teamCtx.effect(() => startTeamSync(teamCtx,async update => (await loadSupervisor()).call('teamSync',update)),
+      'agent-bridge: read-only Team mirror')
+  })
   const disposers = []
   const str = { type: 'string' }, num = { type: 'number' }
+  disposers.push(ctx.tools.register(textTool('bridge_whoami','Show the current session, its originating tasks and supervisor status.',
+    {type:'object',properties:{}},async (_,exec) => json(await (await loadSupervisor()).call('whoami',null,exec?.agent?.session?.id)))))
   for (const [name, description, fields, required, run] of [
     ['post','Post an idempotent single, chain, parallel or escalate task using explicit targets, with up to two composite levels and eight leaf runs.',postSchema.properties,postSchema.required,(m,a) => m.postTask(a)],
+    ['claim','Take ownership of a bridge task or run in the current session.',{taskId:str,runId:str},[],(m,a,id) => m.call('claim',a,id)],
     ['status','Read daemon and task states.',{},[],m => m.supervisorStatus()],
-    ['report','Read up to six new task summaries and the next cursor.',{since:num},[],(m,a) => m.taskReport(a)],
-    ['ack','Acknowledge a report cursor or one task.',{cursor:num,taskId:str},[],(m,a) => m.ackTasks(a.taskId ?? a.cursor)],
+    ['report','Read up to six new task summaries and the next cursor.',{since:num,controlSince:num,scope:{enum:['all','session']},sessionId:str},[],(m,a,id) => m.taskReport({...a,sessionId:a.sessionId || id})],
+    ['ack','Acknowledge a report cursor or one task.',{cursor:num,taskId:str},[],(m,a,id) => m.ackTasks(a.taskId ?? a.cursor,id)],
     ['progress','Read latest actions and evidence.',{taskId:str},[],(m,a) => m.taskProgress(a.taskId)],
-    ['pause','Pause dispatch; keep monitoring active workers.',{},[],m => m.pause()],
-    ['resume','Resume dispatch.',{},[],m => m.resume()],
+    ['pause','Pause dispatch; keep monitoring active workers.',{taskId:str},[],(m,a,id) => m.pause(id,a.taskId)],
+    ['resume','Resume dispatch.',{taskId:str},[],(m,a,id) => m.resume(id,a.taskId)],
   ]) {
     disposers.push(ctx.tools.register(textTool('supervisor_' + name,
       description + ' Lead 每回合优先用 report 的增量，不要 tail 轮询。',
       {type:'object',properties:fields,required}, async (args, exec) => {
-        const spec = name === 'post' ? { ...args, ...leadOrigin(exec) } : args ?? {}
-        const reply = await run(await loadSupervisor(), spec)
-        if (name === 'report') return ['cursor=' + reply.cursor + ' more=' + reply.more, ...reply.reports].join('\n')
+        const spec = name === 'post' ? { ...args, ...leadOrigin(exec,args?.originSessionId) } : args ?? {}
+        const reply = await run(await loadSupervisor(), spec,exec?.agent?.session?.id)
+        if (name === 'report') return ['cursor='+reply.cursor+' more='+reply.more+
+          ' controlCursor='+reply.controlCursor+' moreActions='+reply.moreActions,
+          ...reply.entries.map(r => [r.report,'source='+r.source,'originSessionId='+r.originSessionId,'ownerSessionId='+r.ownerSessionId].join(' · ')),
+          ...reply.actions.map(a => JSON.stringify(a))].join('\n')
         return JSON.stringify(reply)
       }, {concurrencySafe:['status','progress','report'].includes(name)})))
   }
@@ -147,6 +158,7 @@ export function apply(ctx, config) {
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
         mode: { type: 'string', enum: ['agent', 'plan'], description: 'plan makes OpenCode read-only for audits.' },
         async: { type: 'boolean', description: 'Default true. Set false to block and return the completed record.' },
+        wakeTarget:wakeTargetSchema,
         parentId: { type: 'string', description: 'Run id of the delegating run, for the run tree.' },
         title: { type: 'string', description: 'Short human title for the run tree.' },
       },
@@ -154,7 +166,7 @@ export function apply(ctx, config) {
     async (args, exec) => {
       const bridge = await loadBridge()
       const { async = true, ...rest } = args ?? {}
-      const started = await bridge.startRun({ ...rest, ...leadOrigin(exec), runMode: async ? 'async' : 'sync' })
+      const started = await bridge.startRun({ ...rest, ...leadOrigin(exec,args?.originSessionId), runMode: async ? 'async' : 'sync' })
       if (async) return json(started)
       return json({
         runId: started.runId,
@@ -200,9 +212,9 @@ export function apply(ctx, config) {
     'agent_stop',
     'Stop a delegated run by ID or the entire task using task:<id>.',
     { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
-    async (args) => {
+    async (args, exec) => {
       const bridge = await loadBridge()
-      return json(await bridge.stopRun(args.runId))
+      return json(await bridge.stopRun(args.runId,exec?.agent?.session?.id))
     },
     { concurrencySafe: false },
   )))
@@ -236,9 +248,9 @@ export function apply(ctx, config) {
         title: { type: 'string', description: 'Optional replacement title for the new run.' },
       },
     },
-    async (args) => {
+    async (args, exec) => {
       const bridge = await loadBridge()
-      return json(await bridge.steerRun(args))
+      return json(await bridge.steerRun(args,exec?.agent?.session?.id))
     },
     { concurrencySafe: false },
   )))
@@ -254,9 +266,9 @@ export function apply(ctx, config) {
         instructions: { type: 'string', description: 'What is wrong and what to do instead; the worker keeps its session context.' },
       },
     },
-    async (args) => {
+    async (args, exec) => {
       const bridge = await loadBridge()
-      return json(await bridge.nudgeRun(args.runId, args.instructions))
+      return json(await bridge.nudgeRun(args.runId, args.instructions,{},exec?.agent?.session?.id))
     },
     { concurrencySafe: false },
   )))
@@ -273,9 +285,9 @@ export function apply(ctx, config) {
         runId: { type: 'string', description: 'Run id to acknowledge, or "all".' },
       },
     },
-    async (args) => {
+    async (args, exec) => {
       const bridge = await loadBridge()
-      if (args?.action === 'ack') return json(await bridge.ackNotifications(args?.runId ?? 'all'))
+      if (args?.action === 'ack') return json(await bridge.ackNotifications(args?.runId ?? 'all',exec?.agent?.session?.id))
       const items = await bridge.listNotifications({ unreadOnly: args?.unreadOnly !== false, limit: args?.limit ?? 30 })
       return items.length ? json(items) : 'no unread notifications'
     },

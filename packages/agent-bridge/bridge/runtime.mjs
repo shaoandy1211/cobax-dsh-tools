@@ -2,7 +2,7 @@ import { registry, resolveProvider, cliInvocation, recentStats, preferences, pro
 import { chatCompletion, jsonlOutput } from './generic.mjs';
 import { runNative } from './native.mjs';
 import { spawn } from 'node:child_process';
-import { deliverWake } from './wake.mjs';
+import { deliverWake, validateWakeTarget } from './wake.mjs';
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +18,7 @@ const RUNS_DIR = path.join(DATA_DIR, 'runs');
 const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const CATALOG_FILE = path.join(CACHE_DIR, 'models.json');
 
-const version = '0.6.2';
+const version = '0.7.0';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 // ---------------------------------------------------------------------------
@@ -312,7 +312,7 @@ function listRuns({ limit = 120 } = {}) {
 
 /** Build the Aerial-style run tree: roots with nested children, newest first. */
 export function runTree({ includeFinishedHours = 24 } = {}) {
-  const runs = listRuns({ limit: 500 });
+  const runs = listRuns({ limit: Infinity });
   const byId = new Map(runs.map((r) => [r.id, { ...r, children: [] }]));
   const roots = [];
   const cutoff = Date.now() - includeFinishedHours * 3600_000;
@@ -422,6 +422,7 @@ let terminalListener;
 export function onTerminal(listener) { terminalListener = listener; }
 
 export async function startRun(spec, { runId, supervised = false, recordUnavailable = false, beforeStart } = {}) {
+  validateWakeTarget(spec.wakeTarget);
   const agent = spec.agent;
   const provider = resolveProvider(agent);
   if (!recordUnavailable && provider.available === false) throw Error(agent + ': ' + provider.reason);
@@ -459,7 +460,9 @@ export async function startRun(spec, { runId, supervised = false, recordUnavaila
   const record = {
     id,
     ...(agent === 'kimi' ? {explicitModel:spec.explicitModel ?? !!spec.model} : {}),
-    ...(spec.wakeRequested || spec.originSessionId ? { wakeRequested: true, originSessionId: spec.originSessionId || null } : {}),
+    ...(spec.wakeRequested || spec.originSessionId || (spec.wakeRequested !== false && spec.wakeTarget) ? { wakeRequested: true, originSessionId: spec.originSessionId || null } : {}),
+    ...(spec.ownerSessionId ? {ownerSessionId:spec.ownerSessionId} : {}),
+    ...(spec.wakeTarget ? {wakeTarget:spec.wakeTarget} : {}),
     ...(spec.taskId ? { taskId: spec.taskId } : {}),
     ...(supervised ? { supervised: true } : {}),
     parentId: spec.parentId || null,
@@ -536,7 +539,11 @@ export function appendNotice(row) { append({ type:'notify', patch:row }); }
 export function listNotifications({ unreadOnly = false, limit = 100 } = {}) {
   const wasRead = n => acknowledged.has(n.kind === 'supervisor' ? n.signature : n.runId);
   return [...notices].reverse().filter(n => !unreadOnly || !wasRead(n))
-    .slice(0, Math.max(0, limit)).map(n => ({ ...n, read: wasRead(n) }));
+    .slice(0, Math.max(0, limit)).map(n => {
+      const t = tasks.get(n.taskId), r = runs.get(n.runId);
+      const originSessionId = t?.spec.originSessionId ?? r?.originSessionId ?? null;
+      return {...n,source:'bridge',originSessionId,ownerSessionId:t?.ownerSessionId ?? r?.ownerSessionId ?? originSessionId,read:wasRead(n)};
+    });
 }
 
 export function ackNotifications(id) {
@@ -561,7 +568,7 @@ export async function finishRun(id, patch, result = '') {
 }
 async function wakeRun(r, result) {
   const wake = await deliverWake({ ...r, runId:r.id, file:fs.existsSync(r.resultFile) ? r.resultFile : ledger,
-    status:r.status === 'completed' ? 'completed' : 'failed', summary:result || r.error });
+    status:r.status === 'completed' ? 'completed' : 'failed', summary:result || r.error },ids => writeRun(r.id,{wakeRecipients:ids}));
   return writeRun(r.id, { wake }, { type:'wake' });
 }
 export const drainingRuns = () => [...running.values()].map(live => live.done);
@@ -1049,7 +1056,7 @@ export async function steerRun(args) {
     effort: record.effort ?? undefined,
     cwd: record.cwd ?? undefined,
     title: args?.title ?? record.title ?? undefined,
-    wakeRequested: record.wakeRequested, originSessionId: record.originSessionId,
+    ownerSessionId:record.ownerSessionId, wakeTarget:record.wakeTarget, wakeRequested: record.wakeRequested, originSessionId: record.originSessionId,
     parentId: record.parentId ?? undefined,
     prompt,
     runMode: 'async',

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (2026-12-07)
+
+- 跨会话任务接管与操作审计、可选 wake 收件人、Agent Teams 只读任务镜像和 Dock 来源分组。
+
 ## 0.6.2 (2026-12-07)
 
 - Recover vanished workers during daemon ticks, release their slots and persist a single terminal event.

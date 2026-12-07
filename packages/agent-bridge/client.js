@@ -103,7 +103,7 @@ window.__ModuleLoader__.load({
       return h('details', {'data-task-id':task.id,open:concurrent,style:{padding:'3px 0',borderBottom:border}},
         h('summary', {style:{cursor:'pointer'}},
           h('span', {style:{border,borderRadius:8,padding:'0 5px'}},task.mode),
-          ' ',task.title,' [',task.id,'] · ',progress.completed+'/'+progress.total,' · ',task.status,
+          ' ',task.title,' [',task.id,'] · ',task.originSessionId || '—',' · ',progress.completed+'/'+progress.total,' · ',task.status,
           ' · ',h('time',{'data-ms':ms},duration(ms)),
           !concurrent && current.length ? ' · '+current.map(({node}) => [node.nodeId,node.role || node.agent,node.status].filter(Boolean).join(' ')).join(', ') : ''),
         (expanded ? rows : rows.slice(0,8)).map(({node:n,depth}) => {
@@ -166,9 +166,12 @@ window.__ModuleLoader__.load({
       const summary = list?.summary;
       const live = list?.live || [];
       const finished = list?.finished || [];
-      const visibleTasks = (list?.tasks || []).filter(t => showDone || !['done','failed','blocked'].includes(t.status));
-      const displayedTasks = new Set(visibleTasks.map(t => t.id));
-      const standalone = run => visibleTasks.length <= 1 || !run.supervised || !displayedTasks.has(run.taskId);
+      const visibleTasks = (list?.tasks || []).filter(t => showDone || !['done','failed','blocked','completed'].includes(t.status));
+      const bridgeTasks = visibleTasks.filter(t => t.source !== 'team');
+      const teamDone = list?.tasks?.filter(t => t.source === 'team' && t.status === 'completed').length || 0;
+      const teamTasks = visibleTasks.filter(t => t.source === 'team');
+      const displayedTasks = new Set(bridgeTasks.map(t => t.id));
+      const standalone = run => bridgeTasks.length <= 1 || !run.supervised || !displayedTasks.has(run.taskId);
       const runningCount = live.length + (leadRunning ? 1 : 0);
 
       return h('div', { style: { borderTop: border, padding: '4px 10px 5px', fontSize: 11, color: 'inherit' } },
@@ -191,7 +194,7 @@ window.__ModuleLoader__.load({
           h('span', {
             style: { marginLeft: 'auto', fontSize: 10, color: muted, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' },
             onClick: () => setShowDone(!showDone),
-          }, T('done ', '完成 ') + (summary?.completed ?? 0) + (showDone ? ' ▾' : ' ▸')),
+          }, T('done ', '完成 ') + ((summary?.completed ?? 0) + teamDone) + (showDone ? ' ▾' : ' ▸')),
         ),
         open && discovery ? h('div', { style:{fontSize:11, color:muted} },
           discovery.providers.map(p => p.id + ' · ' + (p.available ? T('available','可用') : T('unconfigured','未配置'))).join('  |  '),
@@ -202,7 +205,8 @@ window.__ModuleLoader__.load({
                 ? h('div', { style: { fontSize: 10.5, color: muted, marginTop: 2 } },
                     T('This task is idle and no delegated agent is running.', '当前任务空闲，没有智能体在运行。'))
                 : h('div', { style: { marginTop: 2, maxHeight: visibleTasks.length > 1 ? '48vh' : 150, overflowY: 'auto' } },
-                    visibleTasks.map(task => h(TaskLine,{key:task.id,task,now,concurrent:visibleTasks.length > 1})),
+                    (bridgeTasks.length > 0 || live.length > 0 || (showDone && finished.length > 0)) && h('strong',null,'Bridge'),
+                    bridgeTasks.map(task => h(TaskLine,{key:task.id,task,now,concurrent:bridgeTasks.length > 1})),
                     leadRunning
                       ? h(AgentLine, {
                           color: COLORS.running,
@@ -217,7 +221,7 @@ window.__ModuleLoader__.load({
                       color: COLORS[run.status] || COLORS.running,
                       agent: (run.model && run.model !== 'null' ? run.model : run.agent),
                       effort: run.effort || '',
-                      title: run.title || '', progress: run.progress,
+                      title: [run.title,run.originSessionId].filter(Boolean).join(' · '), progress: run.progress,
                       time: elapsed(run, now),
                     })),
                     showDone && finished.length > 0
@@ -227,11 +231,14 @@ window.__ModuleLoader__.load({
                             color: COLORS[run.status] || '#94a3b8',
                             agent: (run.model && run.model !== 'null' ? run.model : run.agent),
                             effort: run.effort || '',
-                            title: run.title || '', progress: run.resultSummary || run.error,
+                            title: [run.title,run.originSessionId].filter(Boolean).join(' · '), progress: run.resultSummary || run.error,
                             time: elapsed(run, now),
                             dim: true,
                           })))
                       : null,
+                    teamTasks.length > 0 && h('strong',null,T('Agent Teams · read-only','Agent Teams · 只读')),
+                    teamTasks.map(t => h('div',{key:JSON.stringify([t.sessionId,t.id]),'data-team-session':t.sessionId},
+                      [t.subject,'['+t.id+']',t.status,t.sessionId,t.owner].filter(Boolean).join(' · '))),
                   )
             )
           : null,

@@ -1,3 +1,4 @@
+import { foldTeam } from './team-mirror.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir } from './paths.mjs';
@@ -6,13 +7,31 @@ export const ledger = path.join(dataDir, 'state.jsonl');
 export const state = { cursor: 0, paused: false };
 export const runs = new Map(), tasks = new Map();
 export const notices = [], acknowledged = new Set();
+export const controls = [];
 const tails = new Map(), receipts = new Map();
 
 function fold(e) {
   state.cursor = e.cursor;
+  if (e.type === 'team') return foldTeam(e);
+  if (e.type === 'control') {
+    controls.push({cursor:e.cursor,at:e.at,action:e.action,actorSessionId:e.actorSessionId,
+      originSessionId:e.originSessionId,taskId:e.taskId,runId:e.runId});
+    if (e.action === 'claim') {
+      const target = e.runId ? runs.get(e.runId) : tasks.get(e.taskId);
+      if (target) target.ownerSessionId = e.actorSessionId;
+    }
+    if (e.action === 'pause' || e.action === 'resume') {
+      const target = e.taskId ? tasks.get(e.taskId) : state;
+      target.paused = e.action === 'pause';
+    }
+    return;
+  }
   if (e.runId) {
     if (!runs.has(e.runId)) runs.set(e.runId, {});
-    Object.assign(runs.get(e.runId), e.patch);
+    const r = Object.assign(runs.get(e.runId), e.patch);
+    r.source = 'bridge';
+    r.originSessionId ??= tasks.get(r.taskId)?.spec?.originSessionId ?? null;
+    r.ownerSessionId ??= tasks.get(r.taskId)?.ownerSessionId ?? r.originSessionId;
     if (e.type === 'progress') tails.set(e.runId, ((tails.get(e.runId) || '') + e.text).slice(-131072));
     if (e.notice) notices.push(e.notice);
   } else if (e.taskId) {

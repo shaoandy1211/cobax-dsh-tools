@@ -1,3 +1,4 @@
+import { wakeTargetSchema } from './wake.mjs';
 import { resolveProvider } from './providers.mjs';
 
 export const modes = ['single','chain','parallel','escalate'];
@@ -15,7 +16,7 @@ function children(chain, nested) {
   return {type:'array',minItems:1,items:{oneOf:choices.map(schema => chain ? {...schema,required:[...schema.required,'role']} : schema)}};
 }
 export const postSchema = {type:'object',required:['id','title','prompt','cwd'],properties:{
-  id:str,title:str,prompt:str,cwd:str,agent:str,model:str,effort:str,parentId:str,runId:str,
+  wakeTarget:wakeTargetSchema,id:str,title:str,prompt:str,cwd:str,agent:str,model:str,effort:str,parentId:str,runId:str,
   mode:{type:'string',enum:modes,default:'single'},steps:children(true,true),targets:children(false,true),
   deps:strings,maxRetries:num,stallMs:num,timeoutMs:num,allowedPaths:strings,forbiddenActions:strings,planSteps:strings,
   gate,budget:{type:'object',properties:{maxTokens:num,maxCredits:num}},

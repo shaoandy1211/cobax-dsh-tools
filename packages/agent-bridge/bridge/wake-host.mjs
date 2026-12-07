@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { dataDir } from './paths.mjs';
 import { call } from './supervisor.mjs';
-import { endpointFile } from './wake.mjs';
+import { endpointFile, hostsDir } from './wake.mjs';
 
 async function messageFactory() {
   try { return (await import('@deepseek-ai/dsh-llm')).createUserMessage; }
@@ -19,17 +19,27 @@ async function messageFactory() {
   }
 }
 
-function latestAgent(agents) {
-  const ranked = agents.list().filter(a => a.session.header.origin !== 'subagent').map(agent => {
-    const s = agent.session;
-    return { agent, time: s.eventAt(s.seq - 1)?.time ?? s.header.createdAt };
-  });
-  ranked.sort((a, b) => b.time - a.time || a.agent.session.id.localeCompare(b.agent.session.id));
-  return ranked[0]?.agent;
-}
+const humanMessage = event => event.type === 'user/message' &&
+  (!event.data?.source?.kind || event.data.source.kind === 'user');
 
-export function startWakeHost(ctx) {
+export function startWakeHost(ctx, factory = messageFactory()) {
+  const activity = new Map();
+  ctx.on?.('session/event',(session,event) => {
+    if (session.header.origin !== 'subagent' && humanMessage(event)) activity.set(session.id,event.time ?? Date.now());
+  });
+  ctx.on?.('session/disposed',session => activity.delete(session.id));
+  function leads() {
+    return ctx.agents.list().filter(a => a.session.header.origin !== 'subagent').map(a => {
+      const s = a.session;
+      if (!activity.has(s.id)) {
+        const last = s.snapshotEvents?.().findLast(humanMessage);
+        activity.set(s.id,last?.time ?? s.header.createdAt);
+      }
+      return {id:s.id,time:activity.get(s.id)};
+    }).sort((a,b) => b.time-a.time || a.id.localeCompare(b.id));
+  }
   const token = randomBytes(32).toString('hex');
+  const registration = path.join(hostsDir,process.pid+'-'+randomBytes(8).toString('hex')+'.json');
   const expected = Buffer.from('Bearer ' + token);
   let closed = false;
   const server = http.createServer(async (req, res) => {
@@ -37,7 +47,7 @@ export function startWakeHost(ctx) {
       res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
-    if (req.url !== '/wake' || req.method !== 'POST') return reply(404);
+    if (!['/wake','/wake-targets'].includes(req.url) || req.method !== 'POST') return reply(404);
     const auth = Buffer.from(req.headers.authorization || '');
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return reply(403);
     try {
@@ -50,17 +60,23 @@ export function startWakeHost(ctx) {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400);
+      if (req.url === '/wake-targets') {
+        if (!['active','all'].includes(body.wakeTarget)) return reply(400);
+        const sessions = leads();
+        const selected = body.wakeTarget === 'active' ? sessions.slice(0,1) : sessions;
+        return reply(200,{sessions:selected,sessionIds:selected.map(s => s.id)});
+      }
       const { sessionId, text, meta } = body;
       if (typeof text !== 'string' || !text.trim() || (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId))) return reply(400);
       const id = meta?.eventId;
       if (id !== undefined && (typeof id !== 'string' || !id || id.length > 160)) return reply(400);
-      const receipt = id && createHash('sha256').update(id).digest('hex');
+      const receipt = id && createHash('sha256').update(meta.perSession ? JSON.stringify([id,sessionId]) : id).digest('hex');
       const prior = saved => saved.ok ? reply(200,saved) : reply(503);
       if (receipt) {
         const saved = await call('wakeReceipt',['read',receipt]);
         if (saved) return prior(saved);
       }
-      let agent = sessionId ? ctx.agents.get(sessionId) : latestAgent(ctx.agents);
+      let agent = sessionId ? ctx.agents.get(sessionId) : ctx.agents.get(leads()[0]?.id);
       if (!agent && sessionId) agent = (await ctx.sessionController.resolveAgent(sessionId)).agent;
       if (!agent || agent.session.header.origin === 'subagent') return reply(409);
       const message = (await factory)({ content: [{ type: 'text', text }], source: { kind: 'dsh-agent-bridge' } });
@@ -84,8 +100,7 @@ export function startWakeHost(ctx) {
     }
   });
   server.on('error', e => console.warn('[agent-bridge] wake unavailable:', e.code || e.name));
-  const factory = messageFactory();
-  factory.then(create => {
+  Promise.resolve(factory).then(create => {
     if (closed) return;
     if (typeof create !== 'function') throw Error('missing createUserMessage');
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -95,8 +110,11 @@ export function startWakeHost(ctx) {
       try {
         fs.writeFileSync(tmp, JSON.stringify({ port: server.address().port, token, pid: process.pid,
           startedAt: new Date().toISOString() }), { mode: 0o600, flag: 'wx' });
+        fs.mkdirSync(hostsDir,{recursive:true,mode:0o700});
+        fs.copyFileSync(tmp,registration,fs.constants.COPYFILE_EXCL);
         fs.renameSync(tmp, endpointFile);
       } catch (e) {
+        fs.rmSync(registration,{force:true});
         server.close();
         if (e.code !== 'EEXIST') fs.rmSync(tmp, { force: true });
         console.warn('[agent-bridge] wake discovery unavailable:', e.code);
@@ -107,6 +125,7 @@ export function startWakeHost(ctx) {
     closed = true;
     server.close();
     server.closeAllConnections();
+    fs.rmSync(registration,{force:true});
     try {
       if (JSON.parse(fs.readFileSync(endpointFile, 'utf8')).token === token) fs.unlinkSync(endpointFile);
     } catch { /* stale or replaced discovery */ }

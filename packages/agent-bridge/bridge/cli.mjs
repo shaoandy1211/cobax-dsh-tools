@@ -60,7 +60,7 @@ async function main() {
         '  sessions [list]                 list the shared ACP sessions',
         '  supervisor start|stop [taskId]|status|pause|resume',
         '  supervisor post [file|-] [--mode single|chain|parallel|escalate]   read task JSON',
-        '  supervisor report [--since N] | progress [taskId]',
+        '  supervisor report [--since N] [--scope all|session --session ID] | progress [taskId]',
         '  notifications [list] [--unread] [--limit N]',
         '  notifications ack <runId|all>   acknowledge notifications',
         '  run --agent <a> --session --prompt <p>   use pooled ACP',
@@ -74,7 +74,7 @@ async function main() {
       const [action = 'status', arg] = rest;
       const methods = { start: supervisor.ensureSupervisor, stop: arg ? () => supervisor.call('stopTask',arg) : supervisor.stopSupervisor, status: supervisor.supervisorStatus,
         pause: supervisor.pause, resume: supervisor.resume, progress: () => supervisor.taskProgress(arg),
-        report: () => supervisor.taskReport({ since: Number(flags.since ?? 0) }),
+        report: () => supervisor.taskReport({ since: Number(flags.since ?? 0), scope:flags.scope,sessionId:flags.session }),
         post: () => supervisor.postTask({...JSON.parse(fs.readFileSync(arg && arg !== '-' ? arg : 0, 'utf8').replace(/^\uFEFF/, '')), ...(flags.mode ? {mode:flags.mode} : {})}) };
       if (!Object.hasOwn(methods, action)) throw new Error('unknown supervisor command');
       out(await methods[action]());

@@ -1,6 +1,7 @@
+import { mergeTeam, teamRows } from './team-mirror.mjs';
 import { validateMode, modes, leafLimit } from './task-spec.mjs';
 import { inspectGroup, passesGate, makeTree, nodes, cancelTree, treeReport } from './task-modes.mjs';
-import { deliverWake } from './wake.mjs';
+import { deliverWake, validateWakeTarget } from './wake.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -9,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dataDir } from './paths.mjs';
 import { schedulingConfig } from './scheduling.mjs';
-import { tasks, state, ledger, append, replay, runs, logView, wakeReceipt } from './state.mjs';
+import { controls, tasks, state, ledger, append, replay, runs, logView, wakeReceipt } from './state.mjs';
 import * as runtime from './runtime.mjs';
 import { listSessions, expireSessions, shutdownAll } from './sessions.mjs';
 import { startRun, nudgeRun, stopRun, readRun, appendNotice, listNotifications } from './runtime.mjs';
@@ -25,6 +26,7 @@ const atomic = (file, data) => {
 
 function validate(s, tasks) {
   if (!s || !/^[\w-]{1,80}$/.test(s.id) || typeof s.id !== 'string') throw Error('invalid task id');
+  validateWakeTarget(s.wakeTarget);
   const leaves = validateMode(s);
   if (![s.prompt,s.title,s.cwd].every(v => typeof v === 'string' && v.trim()))
     throw Error('expected agent, title, prompt and cwd');
@@ -67,11 +69,16 @@ function singleRunIds(t) {
   return ids;
 }
 
+function identity(t) {
+  const originSessionId = t.spec.originSessionId ?? null;
+  return {source:'bridge',originSessionId,ownerSessionId:t.ownerSessionId ?? originSessionId,paused:!!t.paused};
+}
+
 // Project only display fields. Never read result files during a dock poll.
 function dockTask(t) {
   const spec = t.spec, mode = spec.mode || 'single';
   const elapsedMs = Math.max(0,(Date.parse(t.endedAt) || Date.now())-(Date.parse(t.startedAt) || Date.now()));
-  const timing = {elapsedMs,admittedAt:t.admittedAt ?? null,startedAt:t.startedAt,endedAt:t.endedAt,spent:t.spent,budget:spec.budget};
+  const timing = {...identity(t),elapsedMs,admittedAt:t.admittedAt ?? null,startedAt:t.startedAt,endedAt:t.endedAt,spent:t.spent,budget:spec.budget};
   if (t.tree && mode !== 'single') {
     function project(n,i) {
       const run = runs.get(n.runId);
@@ -144,7 +151,7 @@ async function daemon() {
   const event = (action, taskId, patch) => {
     const t = tasks.get(taskId);
     const s = patch.spec || t?.spec;
-    if (s && (!s.mode || s.mode === 'single') && !patch.wake && action !== 'ack') {
+    if (s && (!s.mode || s.mode === 'single') && !t?.report && !patch.wake && action !== 'ack') {
       const n = {...(t?.tree || makeTree(s))};
       const r = runs.get(patch.runId || t?.runId || s.runId);
       n.runId = r?.id || null;
@@ -176,12 +183,12 @@ async function daemon() {
     }
   }
   async function wakeTask(t) {
-    if (t.wake || !(t.spec.wakeRequested || t.spec.originSessionId)) return;
+    if (t.wake || !(t.spec.wakeRequested || t.spec.originSessionId || (t.spec.wakeRequested !== false && t.spec.wakeTarget))) return;
     let r;
     if (t.runId) { try { r = readRun(t.runId); } catch { /* ledger is evidence */ } }
-    const wake = await deliverWake({ ...t.spec, eventId:t.postCursor ? 'task:'+t.spec.id : undefined, runId: t.runId, failures:t.failures, runIds:t.attemptIds?.filter(id => runs.has(id)) || t.slots?.filter(slot => runs.has(slot.runId)).map(slot => slot.runId), taskId: t.spec.id,
+    const wake = await deliverWake({ ...t.spec,wakeRecipients:t.wakeRecipients, eventId:t.postCursor ? 'task:'+t.spec.id : undefined, runId: t.runId, failures:t.failures, runIds:t.attemptIds?.filter(id => runs.has(id)) || t.slots?.filter(slot => runs.has(slot.runId)).map(slot => slot.runId), taskId: t.spec.id,
       status: t.status === 'done' ? 'completed' : t.status === 'failed' ? 'failed' : 'blocked',
-      summary: t.summary || t.reason, file: t.reportFile || (r && fs.existsSync(r.resultFile) ? r.resultFile : ledger), startedAt: t.startedAt || t.endedAt, endedAt: t.endedAt });
+      summary: t.summary || t.reason, file: t.reportFile || (r && fs.existsSync(r.resultFile) ? r.resultFile : ledger), startedAt: t.startedAt || t.endedAt, endedAt: t.endedAt },ids => event('wake-route',t.spec.id,{wakeRecipients:ids}));
     event('wake', t.spec.id, { wake });
   }
   function finish(t, status, reason, result = '') {
@@ -274,16 +281,16 @@ async function daemon() {
     }
     if (['pending','queued'].includes(t.status) && !t.stopReason) {
       if (s.deps?.some(d => ['blocked','failed'].includes(tasks.get(d)?.status))) { event('stop',id,{stopReason:'dependency'}); if (!t.tree?.children.length) return finish(t,'blocked','dependency'); }
-      if (!t.stopReason && (state.paused || s.deps?.some(d => tasks.get(d)?.status !== 'done'))) return;
+      if (!t.stopReason && (state.paused || t.paused || s.deps?.some(d => tasks.get(d)?.status !== 'done'))) return;
     }
-    if (s.mode && s.mode !== 'single') return inspectGroup(t,{event,finish,paused:() => state.paused,closing:() => closing,signalTick:() => signal(id),git:t.stopReason ? {files:t.baseline || {}} : await gitState()});
+    if (s.mode && s.mode !== 'single') return inspectGroup(t,{event,finish,paused:() => state.paused || t.paused,closing:() => closing,signalTick:() => signal(id),git:t.stopReason ? {files:t.baseline || {}} : await gitState()});
     if (['pending','queued'].includes(t.status)) {
       const baseline = (await gitState()).files;
       if (s.runId) event('attach',id,{baseline,runId:s.runId,status:'running',retries:0,nudges:[]});
       else await reserve(t, 'start', 'dependencies ready', baseline);
     }
     if (t.intent) {
-      if (!state.paused) await dispatch(t);
+      if (!state.paused && !t.paused) await dispatch(t);
       else if (t.intent.type === 'nudge') stopRun(t.intent.parent);
       return;
     }
@@ -345,7 +352,7 @@ async function daemon() {
       if ((only && only !== id) || closing || busy.has(id)) continue;
       if (t.report) {
         notify(t);
-        if (!t.wake && (t.spec.wakeRequested || t.spec.originSessionId)) {
+        if (!t.wake && (t.spec.wakeRequested || t.spec.originSessionId || (t.spec.wakeRequested !== false && t.spec.wakeTarget))) {
           busy.add(id);
           wakeTask(t).catch(e => console.warn('[agent-bridge] wake receipt unavailable:', e.code || e.name))
             .finally(() => busy.delete(id));
@@ -355,7 +362,7 @@ async function daemon() {
       if (!admitted(t) && !t.stopReason) {
         const deps = (t.spec.deps || []).map(d => tasks.get(d)?.status);
         if (!deps.some(status => ['failed','blocked'].includes(status))) {
-          if (state.paused || deps.some(status => status !== 'done')) continue;
+          if (state.paused || t.paused || deps.some(status => status !== 'done')) continue;
           if (count >= config.maxTasks) {
             if (t.status !== 'queued') event('task-queued',id,{status:'queued'});
             continue;
@@ -409,11 +416,16 @@ async function daemon() {
     }
     return counts;
   }
-  const info = () => ({ online:true, taskDepth:2, taskModes:modes, scheduling:config,taskCounts:taskCounts(), paused:state.paused, pid:process.pid, startedAt });
-  const view = t => ({ id:t.spec.id, title:compact(t.spec.title), status:t.status, mode:t.spec.mode || 'single',tree:t.tree,spent:t.spent,
+  const info = () => ({ online:true,controlVersion:1, taskDepth:2, taskModes:modes, scheduling:config,taskCounts:taskCounts(), paused:state.paused, pid:process.pid, startedAt });
+  const view = t => ({ ...identity(t),id:t.spec.id, title:compact(t.spec.title), status:t.status, mode:t.spec.mode || 'single',tree:t.tree,spent:t.spent,
     ...(t.tree?.children.length ? {children:dockTask(t).children} : t.slots ? {children:t.slots.map((slot,i) => ({...(t.spec.steps || t.spec.targets)[i],prompt:undefined,...slot,runId:runs.has(slot.runId) ? slot.runId : null})),spent:t.spent} : {}), unavailable:!!t.unavailable, runId:t.runId, retries:t.retries || 0,
     workState:t.report ? 'result_available' : t.intent?.parent ? 'recovering' : t.status === 'pending' && t.spec.deps?.length ? 'waiting_for_children' : 'working' });
-  async function handle(method,args) {
+  async function handle(method,args,actorSessionId) {
+    function control(action, t, r) {
+      const originSessionId = t?.spec.originSessionId ?? r?.originSessionId ?? null;
+      append({type:'control',action,actorSessionId:actorSessionId || originSessionId,originSessionId,
+        taskId:t?.spec.id || r?.taskId, runId:r?.id});
+    }
     if (closing && (['post','resume','pause'].includes(method) || method === 'runtime' && ['startRun','steerRun','nudgeRun'].includes(args[0]))) throw Error('daemon draining');
     switch (method) {
       case 'terminal': {
@@ -427,6 +439,11 @@ async function daemon() {
       case 'runtime': {
         const [name, ...params] = args;
         if (!publicMethods.has(name)) throw Error('unknown runtime method');
+        if (['stopRun','steerRun','nudgeRun','ackNotifications'].includes(name)) {
+          const id = name === 'steerRun' ? params[0]?.runId : params[0];
+          const r = runs.get(id);
+          if (r || name === 'ackNotifications') control(name,undefined,r);
+        }
         return runtime[name](...params);
       }
       case 'wakeReceipt': return wakeReceipt(...args);
@@ -437,10 +454,22 @@ async function daemon() {
         return { ...runtime.dockState(args ?? 24), taskCounts:taskCounts(),tasks:visible.map(t => {
           const row = dockTask(t);
           return {...row,progress:{completed:row.settled,total:row.total},tree:[row.tree]};
-        }), supervisor:state.paused ? 'paused' : 'online' };
+        }).concat(teamRows()), supervisor:state.paused ? 'paused' : 'online' };
+      }
+      case 'teamSync': mergeTeam(args,append); return {ok:true};
+      case 'whoami': return {sessionId:actorSessionId ?? null,supervisor:info(),
+        tasks:[...tasks.values()].filter(t => actorSessionId && t.spec.originSessionId === actorSessionId).map(view)
+          .concat(teamRows().filter(t => t.sessionId === actorSessionId)),
+        runs:[...runs.values()].filter(r => actorSessionId && r.originSessionId === actorSessionId).map(r => ({
+          id:r.id,title:r.title,status:r.status,source:r.source,originSessionId:r.originSessionId,ownerSessionId:r.ownerSessionId}))};
+      case 'claim': {
+        const t = args.taskId && tasks.get(args.taskId), r = args.runId && runs.get(args.runId);
+        if (!actorSessionId || (!!args.taskId === !!args.runId) || !(t || r)) throw Error('claim requires a session and one bridge target');
+        control('claim',t,r);
+        return t ? view(t) : r;
       }
       case 'ping': return info();
-      case 'status': return { ...info(), tasks:Array.from(tasks.values(),view) };
+      case 'status': return { ...info(), tasks:Array.from(tasks.values(),view).concat(teamRows()) };
       case 'post': {
         if (tasks.has(args?.id)) return view(tasks.get(args.id));
         const leaves = validate(args,tasks);
@@ -461,24 +490,38 @@ async function daemon() {
         return { ...info(), tasks:selected.map(dockTask), progress:selected.flatMap(t => t.tree?.children.length ? [...nodes(t.tree)].filter(n => n.progress).map(n => ({taskId:t.spec.id,nodeId:n.nodeId,...n.progress})) : t.slots ? t.slots.filter(slot => slot.progress).map(slot => ({taskId:t.spec.id,...slot.progress})) : t.progress ? [{taskId:t.spec.id,...t.progress}] : []) };
       }
       case 'report': {
-        if (!Number.isSafeInteger(args) || args < 0) throw Error('invalid cursor');
-        const rows = [...tasks.values()].filter(t => !t.acked && t.reportCursor > args).sort((a,b) => a.reportCursor-b.reportCursor);
+        const {since,scope = 'all',sessionId,controlSince = 0} = typeof args === 'number' ? {since:args} : args;
+        if (![since,controlSince].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('invalid cursor');
+        if (!['session','all'].includes(scope) || (scope === 'session' && typeof sessionId !== 'string')) throw Error('session scope requires sessionId');
+        const matches = origin => scope === 'all' || origin === sessionId;
+        const rows = [...tasks.values()].filter(t => !t.acked && t.reportCursor > since && matches(t.spec.originSessionId)).sort((a,b) => a.reportCursor-b.reportCursor);
         const page = rows.slice(0,6);
-        return { cursor:page.at(-1)?.reportCursor ?? args, more:rows.length > page.length, reports:page.map(t => t.report) };
+        const ops = controls.filter(c => c.cursor > controlSince && (matches(c.originSessionId) || matches(c.actorSessionId))).slice(0,51);
+        const actions = ops.slice(0,50);
+        return { cursor:page.at(-1)?.reportCursor ?? since, more:rows.length > page.length, reports:page.map(t => t.report),
+          entries:page.map(t => ({...identity(t),id:t.spec.id,status:t.status,report:t.report})),
+          actions,controlCursor:actions.at(-1)?.cursor ?? controlSince,moreActions:ops.length > actions.length };
       }
       case 'ack': {
         if (typeof args === 'string' ? !tasks.has(args) : !Number.isSafeInteger(args) || args < 0 || args > state.cursor) throw Error('invalid task or cursor');
         let acknowledged = 0;
         for (const [id,t] of tasks) if (t.report && !t.acked && (id === args || t.reportCursor <= (typeof args === 'number' ? args : 0))) {
-          event('ack',id,{acked:true}); notify(t); acknowledged++;
+          control('ack',t); event('ack',id,{acked:true}); notify(t); acknowledged++;
         }
         return { acknowledged };
       }
-      case 'pause': case 'resume': event(method,null,{}); return info();
+      case 'pause': case 'resume': {
+        const target = args && tasks.get(args);
+        if (args && !target) throw Error('unknown bridge task');
+        control(method,target);
+        if (method === 'resume') setImmediate(() => tick());
+        return target ? view(target) : info();
+      }
       case 'stopTask': {
         const t = tasks.get(args);
         if (!t) throw Error('unknown task');
         if (!t.report) {
+          control('stopTask',t);
           event('stop',args,{stopReason:t.stopReason || 'stopped'});
           const ids = [...(t.attemptIds || []),...(t.slots || []).map(n => n.runId),t.runId,t.intent?.id,t.spec.runId];
           for (const id of ids) if (active(runs.get(id)?.status)) stopRun(id);
@@ -520,8 +563,8 @@ async function daemon() {
       req.setEncoding('utf8');
       let body = '';
       for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 16*1024*1024) throw Error('request too large'); }
-      const {method,args} = JSON.parse(body);
-      res.end(JSON.stringify(await handle(method,args)));
+      const {method,args,actorSessionId} = JSON.parse(body);
+      res.end(JSON.stringify(await handle(method,args,actorSessionId)));
     } catch (e) { res.writeHead(400); res.end(JSON.stringify({error:compact(e.message)})); }
   });
   await new Promise((ok,fail) => server.once('error',fail).listen(0,'127.0.0.1',ok));

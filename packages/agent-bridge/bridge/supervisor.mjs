@@ -16,7 +16,7 @@ export function isProcessAlive(pid) {
   try { process.kill(value, 0); return true } catch { return false }
 }
 
-async function request(ep, method, args) {
+async function request(ep, method, args, actorSessionId) {
   if (!isProcessAlive(ep.pid)) throw new Error('daemon offline');
   return new Promise((resolve, reject) => {
     let route = '/rpc';
@@ -38,7 +38,7 @@ async function request(ep, method, args) {
     });
     if (method === 'ping') req.setTimeout(4000, () => req.destroy(Error('daemon ping timed out')));
     req.on('error', reject);
-    req.end(route === '/rpc' ? JSON.stringify({ method, args }) : undefined);
+    req.end(route === '/rpc' ? JSON.stringify({ method, args, actorSessionId }) : undefined);
   });
 }
 
@@ -68,9 +68,9 @@ async function start() {
   }
   throw new Error('supervisor failed to publish a responsive endpoint');
 }
-export async function call(method, args) {
+export async function call(method, args, actorSessionId) {
   await ensureSupervisor();
-  return request(readEndpoint(), method, args);
+  return request(readEndpoint(), method, args, actorSessionId);
 }
 export const supervisorStatus = () => call('status');
 export async function postTask(spec) {
@@ -78,13 +78,14 @@ export async function postTask(spec) {
   if (spec.mode && spec.mode !== 'single' && !info.taskModes?.includes(spec.mode)) throw Error('daemon does not support requested mode; drain and upgrade it');
   if ((spec.steps || spec.targets)?.some?.(n => n?.steps || n?.targets) && !(info.taskDepth >= 2))
     throw Error('daemon does not support nested tasks; drain and upgrade it');
+  if (spec.wakeTarget && !info.controlVersion) throw Error('drain and upgrade the daemon for wake routing');
   return request(readEndpoint(), 'post', {...spec,parentId:process.env.DSH_BRIDGE_PARENT_RUN || spec.parentId});
 }
-export const taskReport = ({ since = 0 } = {}) => call('report', since);
-export const ackTasks = cursorOrId => call('ack', cursorOrId);
+export const taskReport = ({ since = 0, scope = 'all', sessionId, controlSince = 0 } = {}) => call('report', {since,scope,sessionId,controlSince});
+export const ackTasks = (cursorOrId, actor) => call('ack', cursorOrId, actor);
 export const taskProgress = id => call('progress', id);
-export const pause = () => call('pause');
-export const resume = () => call('resume');
+export const pause = (actor,taskId) => call('pause', taskId, actor);
+export const resume = (actor,taskId) => call('resume', taskId, actor);
 export async function peekSupervisor(method = 'ping') {
   try { return await request(readEndpoint(), method); } catch { return { online: false }; }
 }

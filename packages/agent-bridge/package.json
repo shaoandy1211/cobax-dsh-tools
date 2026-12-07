@@ -1,6 +1,6 @@
 {
   "name": "@cobax/dsh-agent-bridge",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "type": "module",
   "description": "Delegate to configured CLI or HTTP agents, supervise long tasks, correct drift and collect results in DSH.",
   "exports": {

@@ -1,12 +1,22 @@
-# Agent 协作桥 · v0.6.2
+# Agent 协作桥 · v0.7.0
 
-把任务派给本机已配置的任意智能体，由常驻 Supervisor 监督执行，任务完成或阻塞时唤醒发单的 DSH 会话。
+把任务派给本机已配置的任意智能体，由常驻 Supervisor 监督执行，任务完成或阻塞时可通知发起会话、最近活跃会话或指定收件人。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.6.2/cobax-dsh-agent-bridge-0.6.2.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.0/cobax-dsh-agent-bridge-0.7.0.tgz
 ```
 
 退出 Desktop 后执行命令，再重新打开。也可以在插件管理器中粘贴同一 tarball URL。首次运行、Windows 启动器、账号配置、升级与故障排查见[多机安装指南](docs/INSTALL.md)。
+
+## 跨会话控制与 Agent Teams 只读同步
+
+同一桥数据目录下，所有 Lead 共享 daemon。用 `bridge_whoami` 查看当前会话及其发起的任务，用 `supervisor_status` 查看全局任务，用 `agent_tree` 查看 run。桥条目包含 `source`、`originSessionId`、`ownerSessionId`。通过 `supervisor_claim({taskId})` 或 `supervisor_claim({runId})` 接管。接管保留原始发起者和创建时的通知策略。停止整项任务使用 `agent_stop({runId:"task:<id>"})`。暂停和恢复默认影响全局调度，也可传入 `taskId` 暂停或恢复该任务后续派发。
+
+`supervisor_report` 默认返回所有会话的未确认报告。`scope:"session"` 选择当前发起会话，也可显式传 `sessionId`。操作记录显示 `actorSessionId`，可分别用 `since` 和 `controlSince` 延续报告与操作游标。批量 ack 按全局报告游标生效，处理单个报告可按 `taskId` 确认。
+
+在 `supervisor_post` 或 `agent_run` 设置 `wakeTarget`。默认 `"origin"`，`"active"` 根据 Host 已挂载 Lead 的最近用户消息时间选择目标（无消息时取创建时间），`"all"` 投递至所有已挂载 Lead，也可传会话 ID 数组。共享桥目录的在线 Host 分别登记端点，跨 Host 合并活跃会话。指定 ID 支持 Host 冷恢复。收件人按完成时状态确定，广播按收件人去重、限速，每个任务发送一条汇总。投递失败可从 `agent_inbox` 查看。
+
+Host 探测可选的 `agentTeams` 服务。对已挂载根 Agent 调用 `listTasks`，随后消费 `team/task` 和 `team/mode`。全局状态和 Aerial 按来源展示，Team 条目用 `(sessionId,id)` 标识，保留负责人、阻塞依赖与 revision。删除项从视图移除，历史镜像在 daemon 重启后恢复。团队任务的修改仍由 DSH 团队板处理。
 
 ## 能力矩阵
 
@@ -53,7 +63,7 @@ Aerial 顶部显示 daemon 状态和并发任务数。展开 Aerial 可同时查
 
 ```sh
 npm pack ./packages/agent-bridge --ignore-scripts
-npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.6.2.tgz
+npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.7.0.tgz
 node scripts/smoke-packed.mjs ./consumer
 ```
 

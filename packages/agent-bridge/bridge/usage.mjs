@@ -1,2 +1,2 @@
 export { accountUsage } from './bridge.mjs';
-export const version = async () => '0.6.2';
+export const version = async () => '0.7.0';

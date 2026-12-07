@@ -1,3 +1,4 @@
+import { wakeTargetSchema } from './wake.mjs';
 import readline from 'node:readline';
 import { postSchema } from './task-spec.mjs';
 import { call, postTask, taskReport, supervisorStatus } from './supervisor.mjs';
@@ -5,28 +6,40 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 export const agentStatus = (...args) => call('runtime', ['agentStatus', ...args]);
 export const listModels = (...args) => call('runtime', ['listModels', ...args]);
 export const accountUsage = (...args) => call('runtime', ['accountUsage', ...args]);
-export function startRun(spec) {
+export async function startRun(spec) {
   const cwd = spec.cwd ?? (typeof spec.sessionKey === 'string' ? JSON.parse(spec.sessionKey)[1] : process.cwd());
+  if (spec.wakeTarget && !(await call('ping')).controlVersion) throw Error('drain and upgrade the daemon for wake routing');
   return call('runtime', ['startRun', { ...spec, cwd, parentId:process.env.DSH_BRIDGE_PARENT_RUN || spec.parentId }]);
 }
 export const waitRun = (...args) => call('runtime', ['waitRun', ...args]);
 export const readRun = (...args) => call('runtime', ['readRun', ...args]);
 export const runTree = (...args) => call('runtime', ['runTree', ...args]);
-export const stopRun = id => typeof id === 'string' && id.startsWith('task:') ? call('stopTask',id.slice(5)) : call('runtime',['stopRun',id]);
+export const stopRun = (id,actor) => typeof id === 'string' && id.startsWith('task:') ? call('stopTask',id.slice(5),actor) : call('runtime',['stopRun',id],actor);
 export const listNotifications = (...args) => call('runtime', ['listNotifications', ...args]);
-export const ackNotifications = (...args) => call('runtime', ['ackNotifications', ...args]);
-export const nudgeRun = (...args) => call('runtime', ['nudgeRun', ...args]);
+export const ackNotifications = (id,actor) => call('runtime', ['ackNotifications', id],actor);
+export const nudgeRun = (id,instructions,options,actor) => call('runtime', ['nudgeRun', id,instructions,options || {}],actor);
 export const tailRun = (...args) => call('runtime', ['tailRun', ...args]);
-export const steerRun = (...args) => call('runtime', ['steerRun', ...args]);
+export const steerRun = (spec,actor) => call('runtime', ['steerRun', spec],actor);
 export const resultText = (...args) => call('runtime', ['resultText', ...args]);
 
 // MCP server (stdio, newline-delimited JSON-RPC)
 // ---------------------------------------------------------------------------
 
+const string = {type:'string'};
+const controlTools = [
+  ['supervisor_claim','Claim one bridge task or run.',{taskId:string,runId:string}],
+  ['supervisor_pause','Pause dispatch globally or for one task.',{taskId:string}],
+  ['supervisor_resume','Resume dispatch globally or for one task.',{taskId:string}],
+  ['supervisor_ack','Acknowledge a report by task ID or global cursor.',{taskId:string,cursor:{type:'integer',minimum:0}}],
+  ['agent_steer','Correct an active run.',{runId:string,extraInstructions:string},['runId','extraInstructions']],
+  ['agent_nudge','Continue a run with corrective instructions.',{runId:string,instructions:string},['runId','instructions']],
+];
 const MCP_TOOLS = [
+  ...controlTools.map(([name,description,properties,required=[]]) => ({name,description,inputSchema:{type:'object',properties,required}})),
+  { name:'bridge_whoami',description:'Read session identity when supplied by the MCP launcher.',inputSchema:{type:'object',properties:{}} },
   { name:'supervisor_post',description:'Execute an explicit single, chain, parallel or escalate task.',inputSchema:postSchema },
   { name:'supervisor_status',description:'Read supervisor tasks and child runs.',inputSchema:{type:'object',properties:{}} },
-  { name:'supervisor_report',description:'Read task results by cursor.',inputSchema:{type:'object',properties:{since:{type:'integer',minimum:0}}} },
+  { name:'supervisor_report',description:'Read task results by cursor.',inputSchema:{type:'object',properties:{since:{type:'integer',minimum:0},controlSince:{type:'integer',minimum:0},scope:{enum:['all','session']},sessionId:{type:'string'}}} },
   {
     name: 'agent_models',
     description: 'Read provider availability, operator-supplied model metadata, user preferences, and recent run statistics.',
@@ -46,6 +59,7 @@ const MCP_TOOLS = [
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
         mode: { type: 'string', enum: ['agent', 'plan'], description: 'plan makes opencode read-only.' },
         async: { type: 'boolean', description: 'Default true. false blocks until the run finishes and returns its result.' },
+        wakeTarget:wakeTargetSchema,
         parentId: { type: 'string', description: 'Run id of the delegator, for the Aerial-style run tree.' },
         title: { type: 'string', description: 'Short human title for the run tree.' },
       },
@@ -79,17 +93,26 @@ const MCP_TOOLS = [
 ];
 
 async function callTool(name, args = {}) {
+  const sessionId = process.env.DSH_AGENT_BRIDGE_WORKER === '1' ? null : process.env.DSH_BRIDGE_SESSION_ID || null;
+  const origin = {originSessionId:sessionId,wakeRequested:!!args.wakeTarget && process.env.DSH_AGENT_BRIDGE_WORKER !== '1'};
   switch (name) {
-    case 'supervisor_post': return postTask({...args,wakeRequested:false,originSessionId:null});
+    case 'supervisor_claim': return call('claim',args,sessionId);
+    case 'supervisor_pause': return call('pause',args.taskId,sessionId);
+    case 'supervisor_resume': return call('resume',args.taskId,sessionId);
+    case 'supervisor_ack': return call('ack',args.taskId ?? args.cursor,sessionId);
+    case 'agent_steer': return steerRun(args,sessionId);
+    case 'agent_nudge': return nudgeRun(args.runId,args.instructions,{},sessionId);
+    case 'bridge_whoami': return call('whoami',null,sessionId);
+    case 'supervisor_post': return postTask({...args,...origin});
     case 'supervisor_status': return supervisorStatus();
-    case 'supervisor_report': return taskReport(args);
+    case 'supervisor_report': return taskReport({...args,sessionId:args.sessionId || sessionId});
     case 'agent_models':
       return listModels({ refresh: !!args.refresh });
     case 'agent_usage':
       return accountUsage();
     case 'agent_run': {
       const { async = true, ...rest } = args;
-      const result = await startRun({ ...rest, wakeRequested: false, originSessionId: null, runMode: async ? 'async' : 'sync' });
+      const result = await startRun({ ...rest, ...origin, runMode: async ? 'async' : 'sync' });
       return result;
     }
     case 'agent_status':
@@ -99,7 +122,7 @@ async function callTool(name, args = {}) {
     case 'agent_tree':
       return runTree({ includeFinishedHours: args.includeFinishedHours ?? 24 });
     case 'agent_stop':
-      return stopRun(args.runId);
+      return stopRun(args.runId,sessionId);
     default:
       throw new Error('unknown tool: ' + name);
   }
@@ -140,4 +163,4 @@ export function runMcpServer() {
   });
 }
 
-export const version = '0.6.2';
+export const version = '0.7.0';
