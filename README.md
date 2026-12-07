@@ -1,9 +1,9 @@
-# Agent 协作桥 · v0.7.0
+# Agent 协作桥 · v0.7.1
 
 把任务派给本机已配置的任意智能体，由常驻 Supervisor 监督执行，任务完成或阻塞时可通知发起会话、最近活跃会话或指定收件人。
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.0/cobax-dsh-agent-bridge-0.7.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.1/cobax-dsh-agent-bridge-0.7.1.tgz
 ```
 
 退出 Desktop 后执行命令，再重新打开。也可以在插件管理器中粘贴同一 tarball URL。首次运行、Windows 启动器、账号配置、升级与故障排查见[多机安装指南](docs/INSTALL.md)。
@@ -57,13 +57,13 @@ chain、parallel 和 escalate 可再嵌套一层，整树最多启动 8 个叶�
 
 daemon 默认每 45 秒检查运行中的 worker。已消失的进程写入 failed/stale 终态，并沿用原有的任务或 run 唤醒机制。可通过 `config.json` 的 `staleScanMs` 或环境变量 `DSH_AGENT_BRIDGE_STALE_SCAN_MS` 设置扫描间隔（毫秒）。监督任务沿用停滞纠偏规则。独立 CLI 会核对日志修改时间，保持连接时允许连续静默 15 分钟。
 
-Aerial 顶部显示 daemon 状态和并发任务数。展开 Aerial 可同时查看各任务的模式、已收口步骤数、总耗时和缩进节点。每个任务默认最多展示 8 行节点，点击 `+N more` 可展开其余节点。
+Aerial 顶部显示 daemon 状态和并发任务数。点击 `done N` 可独立展开近期结束的记录。展开 Aerial 可同时查看运行中或排队任务的模式、已收口步骤数、总耗时和缩进节点。每个任务默认最多展示 8 行节点，点击 `+N more` 可展开其余节点。
 
 ## 从源码验证
 
 ```sh
 npm pack ./packages/agent-bridge --ignore-scripts
-npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.7.0.tgz
+npm install --prefix ./consumer --offline --ignore-scripts --no-audit --no-fund ./cobax-dsh-agent-bridge-0.7.1.tgz
 node scripts/smoke-packed.mjs ./consumer
 ```
 

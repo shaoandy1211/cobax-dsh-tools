@@ -2,7 +2,7 @@
 
 把任务派给你本机已配置的任意智能体（Codex、Kimi、Copilot、Claude Code、Gemini、DSH 智能体或自定义 CLI/HTTP 服务），常驻 Supervisor 监督长任务、纠偏并收集结果。 Leader 通过 `agent_models` 查看能力、可用性和统计，显式指定派单目标。
 
-[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.0/docs/INSTALL.md)
+[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)
 
 ## 跨会话控制与 Agent Teams 只读同步
 
@@ -19,13 +19,13 @@ Host 探测可选的 `agentTeams` 服务。对已挂载根 Agent 调用 `listTas
 在 DSH 插件页点 **添加** → 粘贴以下 tarball URL → **安装**。DSH 自动安装依赖并选择此 bundle，无需手动运行 pnpm。
 
 ```text
-https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.0/cobax-dsh-agent-bridge-0.7.0.tgz
+https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.1/cobax-dsh-agent-bridge-0.7.1.tgz
 ```
 
-也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.7.0`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
+也可让 DSH 用 `plugin_manager` 的 `install_bundle` 安装，每次将一个 tarball URL 作为 `target`，设置 `enabled=true`。添加框也接受已发布到所用 registry 的 npm spec，例如 `@cobax/dsh-agent-bridge@0.7.1`。本版使用上方 Release 地址分发。终端安装请先退出 Desktop，再执行：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.0/cobax-dsh-agent-bridge-0.7.0.tgz
+dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools/releases/download/v0.7.1/cobax-dsh-agent-bridge-0.7.1.tgz
 ```
 
 ## 第一次派单
@@ -50,7 +50,7 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 - CLI 的 `command` 使用绝对路径或 PATH 中的命令。Windows 支持原生可执行文件和标准 Node npm 命令 shim，自定义脚本可用解释器加脚本路径。每个 `args` 元素独立替换 `{prompt}`、`{cwd}`、`{model}`、`{effort}`，缺省模型替换为空串。将密钥保存在 daemon 的环境里，用 `${NAME}` 引用。修改父进程环境后需重新启动 Host 与 daemon。
 - `output` 默认 `text`，stdout 构成结果。`jsonl` 按 UTF-8 行读取 `{"type":"delta","text":"片段"}`、`{"type":"result","text":"最终文本"}`、`{"type":"usage","usage":{"totalTokens":20,"aiCredits":1}}`。最终文本优先，只有 delta 时拼接。非零退出或无效事件记为失败。
 - HTTP 直接请求 `baseUrl/chat/completions`，默认解析 SSE 的文本与 usage。无认证服务可省略 `apiKeyEnv`。CLI 和 HTTP 均支持取消。能力字段包括 `streaming/resumable/steerable/cancelable/usage/authType`，通用驱动当前为一次性运行，支持停止后重新派单。HTTP 的 `streaming:false` 使用普通 JSON 响应。
-- 展开 Aerial 面板或调用 `agent_models` 检查“可用/未配置”。检查范围为可执行文件与声明的环境变量；HTTP 服务连通性、账号登录及额度需实际请求确认。然后调用 `agent_run(agent="gemini", prompt="只回复 OK")`，按 `runId` 查看结果。
+- 调用 `agent_models` 检查“可用/未配置”。检查范围为可执行文件与声明的环境变量；HTTP 服务连通性、账号登录及额度需实际请求确认。然后调用 `agent_run(agent="gemini", prompt="只回复 OK")`，按 `runId` 查看结果。
 - `stats` 按每个 provider 最近结束的 20 条 run 计算。`count` 是终态条数，`successRate` 是完成比例，`averageDurationMs` 单位毫秒。`averageCostCredits` 仅平均实际报告的 `usage.aiCredits`，`costSamples` 是分母。没有样本时对应平均值为 `null`。
 
 ## 模型信息与用户偏好
@@ -122,7 +122,7 @@ dsh plugin --profile desktop add https://github.com/shaoandy1211/cobax-dsh-tools
 
 `args` 是原样传递的启动参数。适配器追加 `--profile <profile>`，默认 `acp`；所选 profile 需提供 ACP stdio。可选 `model` 设置默认模型，派单时的 `model` 优先。适配器依次执行 `initialize`、`session/new` 和 `session/prompt`，需要时通过 ACP 切换模型。文本分片写入输出日志，`end_turn` 表示成功，usage 保存服务实际返回的值。每个 run 结束后回收进程；需要交互授权的工具请求返回取消。
 
-在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.0/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
+在 Desktop 0.2.2-rc.5 上，官方路由读取 `DEEPSEEK_API_KEY`，桌面登录使用独立的 `deepseek-account` 模型选项。Windows 启动器参数、环境变量映射和固定词验证见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)。运行谱系由 daemon 根据已记录的 parentId 检查，根深度为 0，DSH 最大深度为 2。祖先包含同一 provider ID 或无法验证时拒绝启动。桥启动的 DSH 子进程通过环境携带父 run ID。
 
 ## 多任务调度
 
@@ -162,7 +162,7 @@ DSH 宿主 ─ 插件（工具、Aerial dock、Host /wake）
 
 daemon 直接消费 stdout/stderr 和 ACP 更新。每 1.5 秒检查队列、预算、停滞与 gate，运行结束时立即收集。所有 run、任务、进度、报告、通知、确认及 wake 回执写入同一个追加日志 `state.jsonl`。dock 的 `/state` 和 `/progress` 读取折叠状态，`/list` 保留兼容。兼容字段 `pid` 和 `workerPid` 在子进程启动后指向实际 CLI 或 ACP 进程。提示、原始输出、结果、模型缓存与含令牌的端点文件单独保存。请保护整个数据目录。
 
-升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.0/docs/INSTALL.md)。
+升级前收齐任务并停止旧 daemon，保留桥数据目录的备份。具体命令见[多机安装、升级回滚、凭据与 MCP 接入指南](https://github.com/shaoandy1211/cobax-dsh-tools/blob/v0.7.1/docs/INSTALL.md)。
 
 daemon 异常退出时，运行中的 Host 自动拉起它。独立 CLI/MCP 在下一次工具请求时拉起。重启后检查在途 run 的 PID，并将失去管道的 run 记为 `failed`、`stale:true`。关联任务进入 blocked，避免重复产生副作用。存活的孤儿进程可能继续运行，复派前请核实。ACP 的内存对话上下文随原进程结束。
 
